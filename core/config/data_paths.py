@@ -29,3 +29,17 @@ UNIVERSE_DIR = MARKET_DATA_ROOT / "universe"
 UNIVERSE_PATH = UNIVERSE_DIR / "nasdaq_nyse.csv"
 REFERENCE_DATA_DIR = MARKET_DATA_ROOT / "reference"
 REFERENCE_ETF_MAP_PATH = REFERENCE_DATA_DIR / "reference_etf_map.csv"
+
+# Alias per ticker rinominati dal provider dati (cambio simbolo, stessa security).
+# SATS -> ECHO: EchoStar Corporation ha cambiato ticker Nasdaq il 2026-06-24.
+TICKER_PRICE_ALIASES = {
+    "SATS": "ECHO",
+}
+
+
+def resolve_price_ticker(ticker: str) -> str:
+    return TICKER_PRICE_ALIASES.get(str(ticker).strip().upper(), ticker)
+
+
+def price_cache_path_for_ticker(ticker: str) -> Path:
+    return PRICE_CACHE_DIR / f"{resolve_price_ticker(ticker)}.csv"

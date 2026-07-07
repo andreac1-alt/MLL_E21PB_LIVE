@@ -212,6 +212,20 @@ ETF context:
 `portfolio_state_daily.csv`:
 
 - aggrega equity, realized, unrealized, drawdown e posizioni aperte
+- include anche `vol_delta_10d` e `overlay_status`, calcolati e persistiti da `3_build_portfolio_day.py` ad ogni BD
+
+## Forced-Flat Overlay
+
+Layer di risk management sopra il ciclo trade/portfolio, in `core/risk/forced_flat_overlay.py`, integrato dentro `2_run_trade_state_day.py`.
+
+Logica (adattata dal workspace `MLL1_E21PB_FROZEN`, causale per costruzione: il trigger di una BD si basa sempre sul segnale dell'ultima BD gia' chiusa):
+
+- trigger (stesse soglie del Flat-Out Signal: `vol_delta_10d > 80%`, posizioni >= 20) -> chiusura forzata di tutte le posizioni vive al Close della BD di azione, `close_reason = FORCED_FLAT`
+- 20 sedute di `active_flat`: nessun nuovo ingresso, i candidati del second screen vengono registrati come `SKIPPED` per audit
+- fino a 40 sedute totali dal trigger (`reentry_window`): re-entry selettiva una tantum sui soli ticker aperti al momento del trigger, quando `vol_delta_10d < 70%` e Close sopra SMA50; entry al Close, stop di sistema calcolato sulla stessa BD, bypassando second screen e policy E21 buffer
+- lo screening e l'ETF context restano sempre attivi: l'overlay blocca solo la creazione di nuovi trade in step 2, mai lo step 1
+
+Lo stato e' persistito in `output/portfolio_live/full/MLL_PB/base/risk_overlay/flat_overlay_state.json` e riflesso nelle colonne `vol_delta_10d`/`overlay_status` di `portfolio_state_daily.csv`.
 
 ## Condizione Di Completezza
 

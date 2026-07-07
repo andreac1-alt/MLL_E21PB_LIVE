@@ -7,6 +7,9 @@ from pathlib import Path
 
 import pandas as pd
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from core.portfolio.etf_context import save_etf_context_for_sd, screening_passed_path_for_sd
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_STRATEGY_ID = "MLL_PB"
@@ -159,6 +162,19 @@ def validate_sequence(screen_date: pd.Timestamp, buy_date: pd.Timestamp) -> None
     print(f"Continuita' OK: {last_date.strftime('%Y-%m-%d')} -> {buy_date.strftime('%Y-%m-%d')}", flush=True)
 
 
+def generate_etf_context(screen_date: pd.Timestamp) -> None:
+    sd = pd.Timestamp(screen_date).normalize()
+    print(f"\n=== ETF context | SD={sd.strftime('%Y-%m-%d')} ===", flush=True)
+    passed_path = screening_passed_path_for_sd(sd)
+    if not passed_path.exists():
+        print("second_screen_passed non trovato, ETF context saltato.", flush=True)
+        return
+    tickers_df = pd.read_csv(passed_path, keep_default_na=False)
+    tickers = tickers_df["ticker"].astype(str).str.strip().str.upper().tolist() if "ticker" in tickers_df.columns else []
+    save_etf_context_for_sd(sd, tickers=tickers)
+    print(f"ETF context scritto per {len(tickers)} ticker.", flush=True)
+
+
 def run_screen_day(screen_date: pd.Timestamp) -> None:
     command = [sys.executable, str(PROJECT_ROOT / "1_run_day.py")]
     print(f"\n=== STEP 1 run_day | SD={screen_date.strftime('%Y-%m-%d')} ===", flush=True)
@@ -187,12 +203,20 @@ def main() -> None:
     print(f"BD usata per trade_state/portfolio: {buy_date.strftime('%Y-%m-%d')}", flush=True)
     validate_sequence(screen_date, buy_date)
     run_screen_day(screen_date)
+    generate_etf_context(screen_date)
     run_trade_step("STEP 2 trade_state", "2_run_trade_state_day.py", buy_date)
     run_trade_step("STEP 3 portfolio", "3_build_portfolio_day.py", buy_date)
     print(
         f"\nSD completata: {screen_date.strftime('%Y-%m-%d')} -> BD {buy_date.strftime('%Y-%m-%d')}",
         flush=True,
     )
+    try:
+        import sys
+        sys.path.insert(0, str(PROJECT_ROOT))
+        from core.trade_console.telegram_notifier import push_sd_completed
+        push_sd_completed(screen_date)
+    except Exception:
+        pass
 
 
 if __name__ == "__main__":

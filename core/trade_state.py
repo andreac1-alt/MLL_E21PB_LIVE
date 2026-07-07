@@ -259,6 +259,54 @@ def update_live_trade_row(row: pd.Series, buy_date: pd.Timestamp) -> dict[str, o
     return result
 
 
+def force_close_row(row: pd.Series, buy_date: pd.Timestamp, *, reason: str = "FORCED_FLAT") -> dict[str, object]:
+    """Chiude forzatamente un trade vivo (overlay risk), a prescindere dallo stato corrente."""
+    result = row.to_dict()
+    result["trade_status"] = "CLOSED"
+    result["close_reason"] = reason
+    result["bars_seen_until"] = pd.Timestamp(buy_date).normalize()
+    result["last_update_date"] = pd.Timestamp(buy_date).normalize()
+    return result
+
+
+def build_reentry_trade_row(ticker: str, buy_date: pd.Timestamp) -> dict[str, object]:
+    """Nuovo trade di re-entry post forced-flat: entry al Close della BD, stop di sistema sulla stessa data.
+
+    Bypassa la policy E21 buffer e il second screen: la BD stessa funge da riferimento
+    per lo stop di sistema (swing low / EMA21-ATR14), coerente con la logica FROZEN.
+    """
+    ticker = str(ticker).strip().upper()
+    normalized_bd = pd.Timestamp(buy_date).normalize()
+    trade_id = f"{ticker}_{normalized_bd.strftime('%Y%m%d')}_REENTRY"
+    history = load_cached_price_history(ticker)
+    bd_row = history_row_for_date(history, normalized_bd)
+    entry_price = float(pd.to_numeric(bd_row["Close"], errors="coerce"))
+    initial_stop = resolve_system_stop_loss(history, normalized_bd)
+    base = {
+        "trade_id": trade_id,
+        "ticker": ticker,
+        "screen_date": normalized_bd,
+        "buy_date": normalized_bd,
+        "trade_status": "OPEN",
+        "entry_date": normalized_bd,
+        "entry_price": entry_price,
+        "entry_mode": "forced_flat_reentry",
+        "stop_loss_mode": "system",
+        "initial_stop_loss": initial_stop,
+        "current_stop_loss": initial_stop,
+        "target_close_price": pd.NA,
+        "first_take_profit_done": False,
+        "first_take_profit_date": pd.NaT,
+        "second_exit_done": False,
+        "second_exit_date": pd.NaT,
+        "skip_reason": "",
+        "close_reason": "",
+        "bars_seen_until": normalized_bd,
+        "last_update_date": normalized_bd,
+    }
+    return update_live_trade_row(pd.Series(base), normalized_bd)
+
+
 def build_new_trade_row(
     *,
     ticker: str,

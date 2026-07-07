@@ -6,7 +6,7 @@ from pathlib import Path
 import pandas as pd
 
 from core.io.archive_utils import trading_day_date_dir
-from core.config.data_paths import PRICE_CACHE_DIR
+from core.config.data_paths import price_cache_path_for_ticker
 from core.config.script_version import build_script_signature
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -139,7 +139,7 @@ def prompt_risk_amount() -> float:
 
 
 def load_cached_price_history(ticker: str) -> pd.DataFrame:
-    path = PRICE_CACHE_DIR / f"{ticker}.csv"
+    path = price_cache_path_for_ticker(ticker)
     if not path.exists():
         raise FileNotFoundError(f"Cache prezzi non trovata per {ticker}: {path}")
 

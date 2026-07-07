@@ -62,4 +62,6 @@ PORTFOLIO_STATE_DAILY_COLUMNS = [
     "blue_on",
     "has_carry_positions",
     "open_tickers",
+    "vol_delta_10d",
+    "overlay_status",
 ]

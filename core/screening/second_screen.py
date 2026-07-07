@@ -27,10 +27,11 @@ class SecondScreenConfig:
     sma50_window: int = 50
     adr_window: int = 14
     max_dist_sma10_pct: float = 10.0
-    max_dist_ema21_pct: float = 5.0
+    max_dist_ema21_pct: float = 7.0
     min_ema21_slope_pct_5: float = -0.10
-    min_sessions_since_high: int = 5
+    min_sessions_since_high: int = 0
     max_sessions_since_high: int = 50
+    min_dist_sma50_pct: float = 3.0
     max_prev_day_open_close_diff_pct: float = 3.5
     max_intraday_vs_adr14_multiple: float = 3.0
     max_last_day_excursion_pct: float = 3.5
@@ -191,6 +192,7 @@ def analyze_ticker(
     rule_ema21 = abs(dist_ema21) < config.max_dist_ema21_pct
     rule_ema21_slope = ema21_slope_pct >= config.min_ema21_slope_pct_5
     rule_sma50 = last_close > last_sma50
+    rule_dist_sma50 = dist_sma50 >= config.min_dist_sma50_pct
     rule_volatility = adr_slope < 0
     rule_sessions_since_high_in_range = (
         config.min_sessions_since_high <= days_since_last_price_high <= config.max_sessions_since_high
@@ -229,6 +231,7 @@ def analyze_ticker(
         and rule_ema21
         and rule_ema21_slope
         and rule_sma50
+        and rule_dist_sma50
         and rule_sessions_since_high_in_range
         and rule_prev_day_open_close_diff
         and rule_recent_intraday_vs_adr14
@@ -259,6 +262,7 @@ def analyze_ticker(
         "rule_ema21": rule_ema21,
         "rule_ema21_slope": rule_ema21_slope,
         "rule_price_above_sma50": rule_sma50,
+        "rule_dist_sma50_ge_3": rule_dist_sma50,
         "rule_volatility": rule_volatility,
         "rule_sessions_since_high_5_50": rule_sessions_since_high_in_range,
         "prev_day_open_close_diff_pct": round_or_none(prev_day_open_close_diff_pct),
@@ -343,6 +347,7 @@ def empty_second_screen_frames() -> tuple[pd.DataFrame, pd.DataFrame]:
         "rule_ema21",
         "rule_ema21_slope",
         "rule_price_above_sma50",
+        "rule_dist_sma50_ge_3",
         "rule_volatility",
         "rule_sessions_since_high_5_50",
         "prev_day_open_close_diff_pct",
@@ -451,13 +456,8 @@ def run_second_screen_for_date(
     results_df = pd.DataFrame(results)
     screened_df = results_df[results_df["passed_second_screen"]].copy()
     screened_df = screened_df.sort_values(
-        by=[
-            "rule_ema21_reclaim_yesterday",
-            "rule_ema21_reclaim_day_before",
-            "rule_volatility",
-            "adr14_slope",
-        ],
-        ascending=[False, False, False, True],
+        by=["ema21_slope_pct_5"],
+        ascending=[False],
     ).reset_index(drop=True)
     screened_df["second_screen_rank"] = screened_df.index + 1
     results_df = results_df.merge(

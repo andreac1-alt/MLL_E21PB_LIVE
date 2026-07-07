@@ -34,6 +34,7 @@ Vincoli:
 - `core/portfolio/`
 - `core/trade_console/`
 - `core/market/`
+- `core/risk/`
 
 ## Pipeline Live
 
@@ -59,9 +60,15 @@ Il wrapper operativo principale e' `scripts/run_live_sd.py`:
 - chiede la `SD`
 - propone la prima `SD` senza screening completi
 - esegue lo screening sulla `SD`
+- genera (forzatamente) l'ETF context per la `SD` corrente sui ticker del `second_screen_passed`
 - usa la stessa data anche come `BD`
 - aggiorna trade state e portfolio su quella `BD`
 - verifica la continuita' della sequenza
+- invia notifica Telegram con i nuovi candidati del `second_screen_passed`
+
+Il wrapper fa due cose contemporaneamente:
+- **pianifica la prossima sessione**: Step 1 produce il `second_screen_passed` con i candidati da comprare alla prossima apertura
+- **esegue il piano di ieri**: Step 2 e Step 3 applicano i prezzi della seduta appena chiusa ai trade aperti e dimensionano i nuovi ingressi pianificati il giorno precedente
 
 Nota sulla semantica temporale:
 
@@ -112,6 +119,7 @@ Comando standard:
 
 Tabs principali correnti:
 
+- `Azioni Oggi`
 - `Overview`
 - `Market`
 - `First Screen`
@@ -127,6 +135,7 @@ Tabs principali correnti:
 
 Responsabilita' principali:
 
+- `Azioni Oggi`: riepilogo operativo del giorno, in base allo stato del Forced-Flat Overlay — candidati da comprare se inattivo, standby se `active_flat`, checklist di re-entry se `reentry_window`
 - `Overview`: stato generale del workspace live
 - `Market`: semaforo, `Blue On`, breadth e contesto mercato sulla `SD`
 - `First Screen` e `Second Screen`: lettura degli artifact `output/screening_day/`
@@ -142,6 +151,61 @@ La `Trade Console` deve restare allineata alla pipeline live:
 - usa `SD` come data di screening e ricava la `BD`
 - legge `screening_day`, `etf_context`, `trade_state` e `portfolio_live`
 - i moltiplicatori mostrati devono usare le stesse fonti canoniche dello step 3 portfolio
+
+## Flat-Out Signal
+
+Il modulo `core/risk/flat_out_signal.py` implementa un segnale di stress sul portfolio live.
+
+Logica: misura uno spike di volatilita' sulle variazioni giornaliere degli R non-realizzati, normalizzate per il numero di posizioni aperte.
+
+Parametri:
+- EWMA span: 21 sessioni
+- Lookback: 10 sessioni
+- Soglia trigger: vol_delta_10d > 80%
+- Posizioni minime (correnti e 10 sessioni fa): >= 20
+
+Funzione pubblica: `compute_flat_out_signal(df)` — accetta il `portfolio_state_daily.csv` e restituisce il DataFrame arricchito con le colonne `vol_delta_10d` e `flat_out_triggered`.
+
+Visualizzazione in app:
+- `Overview`: metrica `vol_delta_10d` corrente + badge OK / TRIGGERED
+- `Portfolio`: grafico a linea dell'intera serie con linea soglia a 80% e marker rossi sui giorni di trigger
+
+Il segnale e' solo osservativo: non blocca la pipeline e non invia notifiche automatiche.
+
+## Forced-Flat Overlay
+
+Il modulo `core/risk/forced_flat_overlay.py` implementa l'azione pratica sopra il Flat-Out Signal, adattando alla cadenza live la logica gia' validata nel workspace `MLL1_E21PB_FROZEN` (`experiments/forced_flat/`).
+
+Stato persistito in:
+
+`output/portfolio_live/full/MLL_PB/base/risk_overlay/flat_overlay_state.json`
+
+State machine a 3 stati:
+
+- `inactive`: flusso normale, il segnale viene rivalutato ogni BD
+- `active_flat`: tutte le posizioni vive sono state chiuse forzatamente; nessun nuovo ingresso per 20 sedute dalla BD di azione
+- `reentry_window`: dopo la finestra flat, si valuta ogni giorno una re-entry selettiva sui soli ticker aperti al momento del trigger; lo stato resta silenziato fino a 40 sedute totali dal trigger, poi torna `inactive`
+
+Causalita':
+
+- il trigger per la BD corrente viene sempre valutato sull'ultima BD gia' chiusa (mai sulla BD corrente, che non ha ancora un proprio `portfolio_state`): nessun look-ahead
+- alla prima BD in cui il segnale risulta scattato, quella stessa BD diventa la "azione day": tutti i trade `OPEN/PARTIAL_1/PARTIAL_2` vengono chiusi con `close_reason = FORCED_FLAT` al Close della giornata (lo step 3 gestisce il prezzo di vendita in modo generico per qualunque `close_reason` diverso da `STOP_LOSS`, quindi non serve logica aggiuntiva li')
+
+Blocco ingressi:
+
+- durante `active_flat` e `reentry_window` nessun nuovo trade normale viene materializzato, indipendentemente dal ticker
+- i candidati del second screen in questo periodo vengono comunque registrati come `SKIPPED` con motivo dedicato (audit trail), non spariscono silenziosamente
+- lo screening (step 1) e la generazione dell'ETF context restano sempre attivi: l'overlay blocca solo la materializzazione di nuovi trade in step 2, non la scansione
+
+Re-entry selettiva (durante `reentry_window`, una sola volta):
+
+- si applica solo ai ticker che erano aperti al momento del trigger (snapshot)
+- condizioni, valutate entrambe sull'ultima BD chiusa: `vol_delta_10d < 70%` (mercato ricalmato, soglia piu' bassa di quella di trigger) e Close del ticker sopra la propria SMA50
+- al primo giorno in cui entrambe sono vere, i ticker che passano il filtro SMA50 rientrano con entry al Close della BD e stop di sistema calcolato sulla stessa data, bypassando il second screen e la policy E21 buffer
+
+Il segnale `vol_delta_10d` e lo stato corrente dell'overlay sono anche persistiti come colonne (`vol_delta_10d`, `overlay_status`) in `portfolio_state_daily.csv`, cosi' da avere lo storico visibile senza dover ricalcolare nulla.
+
+Visualizzazione in app: badge di stato nel tab `Overview`, accanto alla metrica del Flat-Out Signal.
 
 ## Refactor consigliato
 

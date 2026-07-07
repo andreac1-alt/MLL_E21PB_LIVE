@@ -116,7 +116,10 @@ def _prepare_history(history: pd.DataFrame | None, screen_date: pd.Timestamp | N
     prepared.index = pd.to_datetime(prepared.index, errors="coerce").normalize()
     prepared = prepared[prepared.index.notna()].sort_index()
     if screen_date is not None:
-        prepared = prepared.loc[prepared.index <= pd.Timestamp(screen_date).normalize()]
+        sd_norm = pd.Timestamp(screen_date).normalize()
+        prepared = prepared.loc[prepared.index <= sd_norm]
+        if prepared.empty or prepared.index[-1] < sd_norm:
+            return pd.DataFrame()
     required_columns = {"High", "Low", "Close"}
     if prepared.empty or not required_columns.issubset(set(prepared.columns)):
         return pd.DataFrame()

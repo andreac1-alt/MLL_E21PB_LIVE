@@ -33,6 +33,15 @@ ETF_SCORE_FAIL_MULTIPLIER = 0.50
 DEFAULT_RISK_AMOUNT = 25.0
 BASE_DIR = Path(__file__).resolve().parents[2]
 SCREENING_DAY_DIR = BASE_DIR / "output" / "screening_day"
+BREADTH_HISTORY_PATH = BASE_DIR / "output" / "breadth" / "history" / "universe_breadth_daily.csv"
+SLOPE_THRESHOLD = 0.45
+SLOPE_ADD = 0.25
+MOMENTUM_ADD = 0.25
+BREADTH_P20_ADD = 0.25
+BREADTH_P10_ADD = 0.50
+ETF_PASS_MULTIPLIER = 1.25
+ETF_FAIL_MULTIPLIER = 0.50
+MOM5D_BOOTSTRAP_MIN = 4
 
 
 @dataclass
@@ -130,6 +139,86 @@ def format_bool(value: Any) -> str:
     if isinstance(value, str):
         return "OK" if value.strip().lower() in {"true", "1", "yes", "ok"} else "NO"
     return "OK" if bool(value) else "NO"
+
+
+def load_breadth_row_for_sd(sd: pd.Timestamp) -> dict[str, float | None]:
+    empty: dict[str, float | None] = {"above_sma20_pct": None, "p20_threshold": None, "p10_threshold": None}
+    if not BREADTH_HISTORY_PATH.exists():
+        return empty
+    df = pd.read_csv(BREADTH_HISTORY_PATH, keep_default_na=False)
+    df["date"] = pd.to_datetime(df["date"], errors="coerce").dt.normalize()
+    row = df.loc[df["date"] == pd.Timestamp(sd).normalize()]
+    if row.empty:
+        return empty
+    r = row.iloc[-1]
+    return {
+        "above_sma20_pct": pd.to_numeric(r.get("above_sma20_pct"), errors="coerce"),
+        "p20_threshold": pd.to_numeric(r.get("above_sma20_pct_p20"), errors="coerce"),
+        "p10_threshold": pd.to_numeric(r.get("above_sma20_pct_p10"), errors="coerce"),
+    }
+
+
+def get_mom5d_info_for_sd(sd: pd.Timestamp) -> tuple[float | None, float | None, bool]:
+    from core.portfolio.momentum_signal import load_momentum_signal
+    signal_df = load_momentum_signal("MLL_PB", "base", layer="live")
+    if signal_df.empty:
+        return None, None, False
+    sd_ts = pd.Timestamp(sd).normalize()
+    valid = signal_df.loc[signal_df["bd"] <= sd_ts]
+    if valid.empty:
+        return None, None, False
+    latest = valid.iloc[-1]
+    mom5d_pass = bool(latest.get("prev_momentum_5d_top_half", False)) and not bool(latest.get("bootstrap_neutral", False))
+    raw_val = pd.to_numeric(latest.get("prev_momentum_5d_sum"), errors="coerce")
+    mom5d_value = float(raw_val) if pd.notna(raw_val) else None
+    valid_values = signal_df.loc[
+        (signal_df["bd"] <= sd_ts)
+        & signal_df["prev_momentum_5d_sum"].notna()
+        & ~signal_df["bootstrap_neutral"]
+    ]["prev_momentum_5d_sum"]
+    mom5d_threshold = float(valid_values.quantile(0.50)) if len(valid_values) >= MOM5D_BOOTSTRAP_MIN else None
+    return mom5d_value, mom5d_threshold, mom5d_pass
+
+
+def compute_multiplier_detail(
+    analysis_row: dict,
+    screen_ts: pd.Timestamp,
+    etf_context: object,
+) -> dict[str, object]:
+    slope_val = pd.to_numeric(analysis_row.get("ema21_slope_pct_5"), errors="coerce")
+    slope_pass = bool(pd.notna(slope_val) and float(slope_val) > SLOPE_THRESHOLD)
+    slope_add = SLOPE_ADD if slope_pass else 0.0
+
+    mom5d_value, mom5d_threshold, mom5d_pass = get_mom5d_info_for_sd(screen_ts)
+    mom_add = MOMENTUM_ADD if mom5d_pass else 0.0
+
+    breadth = load_breadth_row_for_sd(screen_ts)
+    above_sma20 = breadth["above_sma20_pct"]
+    p20_thr = breadth["p20_threshold"]
+    p10_thr = breadth["p10_threshold"]
+    p20_pass = bool(pd.notna(above_sma20) and pd.notna(p20_thr) and float(above_sma20) < float(p20_thr))
+    p10_pass = bool(pd.notna(above_sma20) and pd.notna(p10_thr) and float(above_sma20) < float(p10_thr))
+    breadth_add = BREADTH_P10_ADD if p10_pass else (BREADTH_P20_ADD if p20_pass else 0.0)
+
+    etf_pass = bool(getattr(etf_context, "allowed", False))
+    etf_mult = ETF_PASS_MULTIPLIER if etf_pass else ETF_FAIL_MULTIPLIER
+
+    r_final = round((1.0 + slope_add + mom_add + breadth_add) * etf_mult, 4)
+
+    return {
+        "slope_pass": slope_pass,
+        "slope_value": float(slope_val) if pd.notna(slope_val) else None,
+        "mom5d_pass": mom5d_pass,
+        "mom5d_value": mom5d_value,
+        "mom5d_threshold": mom5d_threshold,
+        "p20_pass": p20_pass,
+        "p10_pass": p10_pass,
+        "above_sma20_pct": float(above_sma20) if pd.notna(above_sma20) else None,
+        "p20_threshold": float(p20_thr) if pd.notna(p20_thr) else None,
+        "p10_threshold": float(p10_thr) if pd.notna(p10_thr) else None,
+        "etf_pass": etf_pass,
+        "r_multiplier_final": r_final,
+    }
 
 
 def get_target_day_price_snapshot(ticker: str, screen_date: pd.Timestamp) -> dict[str, float | None]:
@@ -279,17 +368,6 @@ def build_trade_console_payload(
 
     price_snapshot = get_target_day_price_snapshot(ticker_label, screen_ts)
     reference_etf_snapshot = get_reference_etf_market_snapshot(screen_ts, ticker="SPY")
-    trade_result = None
-    trade_error = ""
-    estimated_trade = None
-    try:
-        trade_result = run_trade_for_ticker(ticker_label, buy_ts, DEFAULT_RISK_AMOUNT, "system")
-    except Exception as exc:  # noqa: BLE001
-        trade_error = str(exc)
-        try:
-            estimated_trade = build_estimated_trade_payload(ticker_label, screen_ts, price_snapshot)
-        except Exception:
-            estimated_trade = None
 
     dist_ema21_atr14_multiple = None
     if analysis_row is not None:
@@ -305,11 +383,27 @@ def build_trade_console_payload(
                 if atr_abs != 0:
                     dist_ema21_atr14_multiple = (close_float - ema21_value) / atr_abs
 
+    etf_context = compute_context_score(ticker_label, screen_date=screen_ts)
+    multiplier_detail = compute_multiplier_detail(analysis_row or {}, screen_ts, etf_context)
+    adjusted_risk = DEFAULT_RISK_AMOUNT * float(multiplier_detail["r_multiplier_final"])
+
+    trade_result = None
+    trade_error = ""
+    try:
+        trade_result = run_trade_for_ticker(ticker_label, buy_ts, DEFAULT_RISK_AMOUNT, "system")
+    except Exception as exc:  # noqa: BLE001
+        trade_error = str(exc)
+
+    try:
+        estimated_trade = build_estimated_trade_payload(ticker_label, screen_ts, price_snapshot, risk_amount=adjusted_risk)
+    except Exception:
+        estimated_trade = None
+
     return {
         "ticker": ticker_label,
         "screen_date": screen_ts,
         "bd": buy_ts,
-        "etf_context": compute_context_score(ticker_label, screen_date=screen_ts),
+        "etf_context": etf_context,
         "analysis_row": analysis_row or {},
         "price_snapshot": price_snapshot,
         "reference_etf_snapshot": reference_etf_snapshot,
@@ -317,6 +411,7 @@ def build_trade_console_payload(
         "trade_result": trade_result,
         "trade_error": trade_error,
         "estimated_trade": estimated_trade,
+        "multiplier_detail": multiplier_detail,
     }
 
 
@@ -324,6 +419,7 @@ def build_estimated_trade_payload(
     ticker: str,
     screen_date: pd.Timestamp,
     price_snapshot: dict[str, float | None],
+    risk_amount: float = DEFAULT_RISK_AMOUNT,
 ) -> dict[str, object] | None:
     entry_proxy = price_snapshot.get("close")
     if entry_proxy is None or pd.isna(entry_proxy):
@@ -340,7 +436,7 @@ def build_estimated_trade_payload(
         stop_loss_mode="system",
         custom_stop_loss=None,
     )
-    quantity = calculate_quantity(float(entry_proxy), float(stop_loss), DEFAULT_RISK_AMOUNT)
+    quantity = calculate_quantity(float(entry_proxy), float(stop_loss), risk_amount)
     risk_per_share = float(entry_proxy) - float(stop_loss)
     target_2r = float(entry_proxy) + (risk_per_share * FIRST_TARGET_R_MULTIPLE)
     return {
@@ -349,7 +445,7 @@ def build_estimated_trade_payload(
         "stop_loss": float(stop_loss),
         "stop_loss_reason": stop_loss_reason,
         "quantity": int(quantity),
-        "risk_amount": float(DEFAULT_RISK_AMOUNT),
+        "risk_amount": float(risk_amount),
         "risk_per_share": risk_per_share,
         "initial_value": float(entry_proxy) * int(quantity),
         "target_2r": target_2r,
@@ -373,57 +469,39 @@ def format_trade_console_payload(payload: dict[str, object]) -> str:
         f"High {screen_date}: {format_value(price.get('high'))}",
         f"Low {screen_date}: {format_value(price.get('low'))}",
         f"Close Range Position: {format_value(price.get('close_range_position_pct'), 1, '%')}",
-        f"Second Screen: {format_bool(analysis.get('passed_second_screen'))}",
         f"EMA21 slope 5d: {format_value(analysis.get('ema21_slope_pct_5'), 4, '%')}",
-        f"Dist EMA21: {format_value(payload.get('dist_ema21_atr14_multiple'), 2, ' ATR')}",
-        f"Dist SMA50: {format_value(analysis.get('dist_sma50_atr14_multiple'), 2, ' ATR')}",
-        f"Semaforo: {analysis.get('semaforo_color') or 'N/D'}",
-        f"BLUE ON: {format_bool(analysis.get('blue_on'))}",
         f"BD: {buy_date}",
     ]
-    if etf_context is not None:
-        context_score = getattr(etf_context, "context_score", None)
-        average_rs = getattr(etf_context, "average_relative_strength_pct", None)
-        percentile = getattr(etf_context, "reference_etf_percentile", None)
-        etf_allowed = bool(getattr(etf_context, "allowed", False))
-        etf_multiplier = ETF_SCORE_PASS_MULTIPLIER if etf_allowed else ETF_SCORE_FAIL_MULTIPLIER
-        lines.extend(
-            [
-                f"ETF filter: {'GREEN' if etf_allowed else 'RED'}",
-                f"ETF score >= {MIN_CONTEXT_SCORE:.0f}: {format_value(context_score)}",
-                f"ETF percentile >= {MIN_REFERENCE_ETF_PERCENTILE:.0f}: {format_value(percentile, 1, '%')}",
-                f"ETF avg RS >= 0: {format_value(average_rs, 2, '%')}",
-                f"ETF mult: {format_value(etf_multiplier, 2, 'x')}",
-                f"ETF reason: {getattr(etf_context, 'reason', 'N/D')}",
-            ]
-        )
-        for score in getattr(etf_context, "etf_scores", ()):
-            lines.append(
-                f"{score.etf}: score {format_value(score.score)} | "
-                f"RS {format_value(score.relative_strength_pct, 2, '%')} "
-                f"(1m {format_value(score.relative_strength_1m_pct, 2, '%')}, "
-                f"3m {format_value(score.relative_strength_3m_pct, 2, '%')}, "
-                f"6m {format_value(score.relative_strength_6m_pct, 2, '%')}) | "
-                f"ADX {format_value(score.adx)}"
-            )
+    mult = payload.get("multiplier_detail")
+    if mult is not None:
+        def si_no(b: bool) -> str:
+            return "SI" if b else "NO"
+        slope_str = f"{mult['slope_value']:.4f}%" if mult["slope_value"] is not None else "N/D"
+        mom_val_str = f"{mult['mom5d_value']:.2f}" if mult["mom5d_value"] is not None else "N/D"
+        mom_thr_str = f"{mult['mom5d_threshold']:.2f}" if mult["mom5d_threshold"] is not None else "N/D"
+        above_str = f"{mult['above_sma20_pct']:.1f}%" if mult["above_sma20_pct"] is not None else "N/D"
+        p20_str = f"{mult['p20_threshold']:.1f}%" if mult["p20_threshold"] is not None else "N/D"
+        p10_str = f"{mult['p10_threshold']:.1f}%" if mult["p10_threshold"] is not None else "N/D"
+        lines.extend([
+            f"molt E21: {si_no(mult['slope_pass'])} ({slope_str})",
+            f"molt MOM5D: {si_no(mult['mom5d_pass'])} ({mom_val_str} | soglia: {mom_thr_str})",
+            f"molt %SMA20 p20: {si_no(mult['p20_pass'])} (soglia {p20_str} vs {above_str})",
+            f"molt %SMA20 p10: {si_no(mult['p10_pass'])} (soglia {p10_str} vs {above_str})",
+            f"molt ETF: {si_no(mult['etf_pass'])}",
+            f"molt totale: {format_value(mult['r_multiplier_final'], 4)}",
+        ])
 
-    if trade is not None:
-        realized_r = trade.realized_pnl / trade.risk_amount if trade.risk_amount else 0.0
-        lines.extend(
-            [
-                f"Entry open: {format_value(trade.entry_price)}",
-                f"SL iniziale: {format_value(getattr(trade, 'initial_stop_loss', trade.stop_loss))}",
-                f"SL finale: {format_value(trade.stop_loss)}",
-                f"Target 2R: {format_value(trade.target_close_price)}",
-                f"Quantity: {trade.quantity}",
-                f"Initial value: {format_value(trade.initial_value)}",
-                f"Stop hit: {format_bool(trade.stop_hit)}",
-                f"TP1 done: {format_bool(trade.first_take_profit_done)}",
-                f"Realized R: {format_value(realized_r)}",
-                f"Sessions held: {trade.sessions_held}",
-            ]
-        )
-    elif estimated_trade:
+    dist = payload.get("dist_ema21_atr14_multiple")
+    if dist is not None and not pd.isna(dist):
+        entry_type = "Entry at open" if float(dist) > 0 else "U&R"
+    else:
+        dist_pct = analysis.get("dist_ema21_pct")
+        try:
+            entry_type = "Entry at open" if float(dist_pct) > 0 else "U&R"
+        except (TypeError, ValueError):
+            entry_type = "N/D"
+
+    if estimated_trade:
         risk_per_share = estimated_trade.get("risk_per_share")
         if risk_per_share is None:
             risk_per_share = float(estimated_trade.get("entry_proxy", 0.0)) - float(
@@ -432,7 +510,7 @@ def format_trade_console_payload(payload: dict[str, object]) -> str:
         estimated_loss = float(risk_per_share) * int(estimated_trade.get("quantity", 0))
         lines.extend(
             [
-                "Trade reale: non ancora simulabile",
+                f"Tipo entry: {entry_type}",
                 f"Entry stimata (Close screen): {format_value(estimated_trade.get('entry_proxy'))}",
                 f"SL sistema stimato: {format_value(estimated_trade.get('stop_loss'))}",
                 f"Loss per share stimata: {format_value(risk_per_share)}",
@@ -455,12 +533,10 @@ def build_latest_second_screen_message() -> str:
         return f"Second Screen ultimo: {target_label}\nTicker passati: 0"
 
     sections = [
-        f"Second Screen ultimo: {target_label}",
-        f"File: {archive.path.relative_to(BASE_DIR)}",
         f"Ticker passati: {len(archive.rows)}",
     ]
 
-    for _, row in archive.rows.iterrows():
+    for _, row in archive.rows.head(10).iterrows():
         ticker = str(row.get("ticker", "")).strip().upper()
         if not ticker:
             continue

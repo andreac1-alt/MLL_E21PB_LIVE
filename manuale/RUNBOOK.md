@@ -23,6 +23,7 @@ Lo script:
 - chiede la `SD` con prompt
 - suggerisce la prima `SD` per cui non vede screening completi
 - lancia `1_run_day.py` sulla `SD`
+- genera (forzatamente) l'ETF context per la `SD` corrente sui ticker del `second_screen_passed`
 - usa la stessa data anche come `BD`
 - lancia `2_run_trade_state_day.py` su quella data
 - lancia `3_build_portfolio_day.py` su quella data
@@ -124,6 +125,7 @@ Comando da fuori workspace:
 
 L'app espone:
 
+- `Azioni Oggi`: cosa fare operativamente oggi (buy nuovi candidati, standby se forced-flat attivo, check re-entry)
 - `Overview`: stato dei run e contesto generale
 - `Market`: semaforo, `Blue On`, breadth e diagnostica mercato
 - `First Screen`: artifact del primo screening sulla `SD`
@@ -160,3 +162,72 @@ Stati supportati da `trade_state`:
 Il moltiplicatore e il sizing non appartengono allo step 2. Restano nel layer portfolio.
 
 Il P&L dopo l'acquisto non usa piu' il moltiplicatore ex ante: viene misurato ex post come cash P&L diviso `risk_amount`.
+
+## Doppia Natura del Wrapper
+
+Quando si lancia `scripts/run_live_sd.py` sulla `SD` del giorno, il wrapper fa due cose contemporaneamente:
+
+1. **Pianifica la prossima sessione** — Step 1 fa lo screening sulla `SD` e produce il `second_screen_passed` con i candidati che potranno essere comprati alla prossima apertura.
+
+2. **Esegue il piano di ieri** — Step 2 e Step 3 aggiornano `trade_state` e portfolio su `BD = SD`, applicando ai trade aperti i prezzi della seduta appena chiusa e dimensionando eventuali nuovi ingressi che erano stati pianificati il giorno precedente.
+
+Questa distinzione e' critica quando si usa il `trade_sizing_YYYYMMDD.csv` prodotto da Step 3: quel file riguarda l'esecuzione del piano di ieri, non i nuovi candidati di oggi.
+
+## Notifiche Telegram
+
+Al termine del wrapper viene inviata automaticamente una notifica Telegram con il resoconto dei nuovi candidati del `second_screen_passed`.
+
+Il messaggio riguarda i **nuovi candidati** (pianificazione per domani), non i trade eseguiti dagli step 2+3.
+
+Contenuto del messaggio per ogni ticker (max 10):
+- prezzi della `SD` (Close, High, Low, Close Range Position)
+- pendenza EMA21 slope 5d
+- BD prevista
+- moltiplicatori calcolati dai segnali di mercato del giorno (E21, MOM5D, %SMA20 p20/p10, ETF, totale)
+- trade stimato: tipo entry (Entry at open / U&R), entry, SL, loss, target 2R, quantity, initial value
+
+I moltiplicatori sono calcolati freschi dai segnali, non letti da `trade_sizing`.
+La loss stimata e' approssimativamente `R_base x r_multiplier_final`.
+
+Push manuale disponibile dal tab **Second Screen** dell'app tramite il pulsante "Push Telegram".
+
+## Flat-Out Signal
+
+Segnale di stress sul portfolio live. Calcolato in `core/risk/flat_out_signal.py`.
+
+Misura `vol_delta_10d`: rapporto tra la volatilita' EWMA corrente delle variazioni giornaliere degli R non-realizzati (normalizzate per le posizioni aperte) e la stessa volatilita' 10 sessioni prima.
+
+Scatta quando:
+- `vol_delta_10d > 80%`
+- posizioni aperte correnti >= 20
+- posizioni aperte 10 sessioni fa >= 20
+
+Dove vederlo:
+- `Overview` tab: metrica corrente + badge OK / TRIGGERED
+- `Portfolio` tab: grafico storico con soglia e marker di trigger
+
+Il segnale e' puramente osservativo — non blocca la pipeline ne' invia notifiche automatiche.
+
+## Forced-Flat Overlay
+
+Sopra il Flat-Out Signal opera `core/risk/forced_flat_overlay.py`, che traduce il segnale in un'azione operativa reale. E' integrato dentro `2_run_trade_state_day.py`: non serve lanciare nulla di separato, gira automaticamente ad ogni BD.
+
+Cosa succede in pratica, seduta per seduta:
+
+- ad ogni BD lo stato dell'overlay viene valutato usando il segnale dell'ultima BD gia' chiusa (mai la BD corrente)
+- se il segnale scatta: quella BD diventa il giorno di azione, tutte le posizioni vive vengono chiuse forzatamente al Close (`close_reason = FORCED_FLAT`), nessun nuovo ingresso quel giorno
+- per le 20 sedute successive (`active_flat`): nessun nuovo ingresso normale; i candidati del second screen restano visibili ma vengono registrati come `SKIPPED` (motivo: overlay attivo)
+- dopo la finestra flat (`reentry_window`, fino a 40 sedute totali dal trigger): ogni giorno si valuta se far rientrare selettivamente i soli ticker che erano aperti al momento del trigger, quando il mercato si e' ricalmato (`vol_delta_10d < 70%`) e il ticker e' tornato sopra la propria SMA50; la re-entry, quando scatta, avviene una sola volta
+- lo screening (step 1) e l'ETF context continuano a girare normalmente durante tutta la finestra: l'overlay non tocca la scansione, solo la creazione di nuovi trade
+
+Comando: nessuno specifico, e' parte dello stesso `2_run_trade_state_day.py` gia' lanciato dal wrapper `run_live_sd.py`. In console compare una riga tipo:
+
+`Overlay status: active_flat (ACTION DAY: force close all)`
+
+Stato persistito in:
+
+`output/portfolio_live/full/MLL_PB/base/risk_overlay/flat_overlay_state.json`
+
+`portfolio_state_daily.csv` include ora anche `vol_delta_10d` e `overlay_status` per ogni BD, storicizzati insieme al resto dello stato portfolio.
+
+Dove vederlo in app: badge di stato nel tab `Overview`, subito sotto la metrica del Flat-Out Signal.

@@ -1,5 +1,7 @@
 # Prompt Standard Per Nuova Chat Codex
 
+Ultimo aggiornamento: 2026-06-26
+
 Usa questo prompt quando inizi una nuova chat Codex nel workspace:
 
 ```text
@@ -29,8 +31,10 @@ Pipeline canonica nuova:
    - chiede la SD
    - suggerisce la prima SD senza screening completi
    - lancia step 1 sulla SD
+   - genera ETF context per la SD sui ticker del second_screen_passed
    - usa la stessa data anche come BD
    - lancia step 2 e step 3 sulla BD
+   - al termine invia notifica Telegram push via push_sd_completed(screen_date)
    - comando:
      venv/bin/python scripts/run_live_sd.py
 
@@ -63,6 +67,7 @@ App:
 - comando da fuori workspace:
   cd "/Users/andreacecchini/SISTEMI DI TRADING/MLL1_E21PB_LIVE" && venv/bin/streamlit run app.py --server.port 8503
 - tabs principali:
+  - Azioni Oggi
   - Overview
   - Market
   - First Screen
@@ -75,6 +80,11 @@ App:
   - Consuntivo
   - Balance
   - Entry Context
+- Azioni Oggi:
+  - riepilogo operativo del giorno, guidato dallo stato del Forced-Flat Overlay
+  - inactive: candidati da comprare oggi all'apertura dall'ultimo second_screen_passed
+  - active_flat: standby, nessun ingresso, mostra ticker chiusi al trigger e date della finestra
+  - reentry_window: checklist condizioni (vol_delta_10d < 70%, Close > SMA50) per ogni ticker snapshot
 - Trade Console:
   - usa semantica live SD -> BD
   - mostra sezioni Dati, Mercato, Moltiplicatori, ETF Filter ed Entry
@@ -124,6 +134,11 @@ File nuovi gia creati:
 - scripts/run_live_bd.py
 - app.py
 - core/trade_state.py
+- core/risk/flat_out_signal.py
+- core/risk/forced_flat_overlay.py
+- core/trade_console/telegram_notifier.py
+- core/trade_console/live_portfolio_service.py
+- telegram_bot_live.py
 
 Output di test gia prodotti:
 - output/trade_state/2026/01/20260105/trade_state_20260105.csv
@@ -145,6 +160,43 @@ Quando lavori:
 - usa apply_patch per modifiche manuali
 - tieni separati lifecycle trade e portfolio
 - se implementi step 3, non ricalcolare entry/exit: consumali da trade_state
+
+Flat-Out Signal:
+- modulo: core/risk/flat_out_signal.py
+- funzione: compute_flat_out_signal(df) su portfolio_state_daily.csv
+- parametri: EWMA span=21, lookback=10, soglia=80%, min posizioni=20 (correnti e 10 sessioni fa)
+- visibile in app: Overview (metrica + badge) e Portfolio (grafico storico)
+- solo osservativo: non blocca pipeline, no notifiche automatiche
+
+Forced-Flat Overlay:
+- modulo: core/risk/forced_flat_overlay.py, integrato in 2_run_trade_state_day.py
+- stato persistito: output/portfolio_live/full/MLL_PB/base/risk_overlay/flat_overlay_state.json
+- stati: inactive -> active_flat (20 sedute, chiusura forzata di tutte le posizioni al Close + close_reason FORCED_FLAT + nessun nuovo ingresso) -> reentry_window (fino a 40 sedute totali dal trigger, re-entry selettiva una tantum sui ticker snapshot quando vol_delta_10d < 70% e Close > SMA50, entry al Close/stop di sistema, bypassa second screen) -> torna inactive
+- causale: il trigger di ogni BD si valuta sempre sull'ultima BD gia' chiusa, mai sulla BD corrente
+- durante active_flat/reentry_window lo screening (step 1) e l'ETF context restano sempre attivi; solo la creazione di nuovi trade in step 2 e' bloccata (i candidati soppressi vengono comunque salvati come SKIPPED per audit)
+- vol_delta_10d e overlay_status sono persistiti anche come colonne di portfolio_state_daily.csv
+- visibile in app: badge di stato nel tab Overview
+
+Telegram:
+- notifier push: core/trade_console/telegram_notifier.py
+  - funzione push_sd_completed(screen_date): inviata automaticamente da run_live_sd.py al termine
+  - invia header (SD, BD prevista, semaforo, Blue ON) + corpo second_screen_passed
+  - dipendenze env: TELEGRAM_BOT_TOKEN, TELEGRAM_ALLOWED_CHAT_IDS (in .env o shell)
+  - invia in modo silenzioso: errori non bloccano la pipeline
+- bot interattivo: telegram_bot_live.py
+  - dipendenza: python-telegram-bot==13.15
+  - avvio: venv/bin/python telegram_bot_live.py
+  - comandi disponibili:
+    /second — secondo screen piu' recente
+    /check TICKER [YYYY-MM-DD] — analisi ticker su una screen date
+    /buy TICKER YYYY-MM-DD — dettagli buy per una BD specifica
+    /bd [YYYY-MM-DD] — tutti i buy per una BD (default: ultima BD portfolio)
+    /portfolio [N] — storico portfolio live (default: ultimi 15 giorni)
+    /status — snapshot rapido: ultima BD, equity, posizioni aperte
+    /help — lista comandi
+  - servizio portfolio: core/trade_console/live_portfolio_service.py
+    - build_status_message(): snapshot ultima BD
+    - build_portfolio_message(n): tabella storico N righe di portfolio_state_daily.csv
 
 Prossimo lavoro naturale:
 continuare i run live da SD e verificare dalla app la coerenza di trade_state,

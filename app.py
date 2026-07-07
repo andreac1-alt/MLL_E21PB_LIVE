@@ -4,6 +4,7 @@ from pathlib import Path
 
 import altair as alt
 import pandas as pd
+import plotly.graph_objects as go
 import streamlit as st
 import streamlit.components.v1 as components
 
@@ -15,7 +16,16 @@ from core.market.semaforo import (
 )
 from core.portfolio.momentum_signal import load_momentum_signal
 from core.portfolio.etf_context import save_etf_context_for_sd
-from core.trade_console.mobile_service import build_trade_console_payload
+from core.risk.flat_out_signal import compute_flat_out_signal, LOOKBACK_DAYS, MIN_POSITIONS, VOL_THR
+from core.risk.forced_flat_overlay import (
+    OVERLAY_STATUS_ACTIVE_FLAT,
+    OVERLAY_STATUS_INACTIVE,
+    OVERLAY_STATUS_REENTRY,
+    describe_reentry_status,
+    load_state as load_overlay_state,
+)
+from core.trade_console.mobile_service import build_trade_console_payload, load_second_screen_archive
+from core.trade_console.telegram_notifier import push_sd_completed
 from core.screening.second_screen import SecondScreenConfig
 from tools.strategy_EMA21_SMA50 import calculate_quantity
 
@@ -319,6 +329,145 @@ def render_header(state: pd.DataFrame) -> None:
         st.warning("Portfolio state non trovato.")
 
 
+def render_daily_actions_tab(state: pd.DataFrame) -> None:
+    st.subheader("Azioni Oggi")
+    st.caption("Riepilogo delle azioni operative da fare oggi, in base allo stato dell'overlay forced-flat.")
+
+    overlay_state = load_overlay_state()
+    status = overlay_state.get("status", OVERLAY_STATUS_INACTIVE)
+
+    if status == OVERLAY_STATUS_ACTIVE_FLAT:
+        st.error("STANDBY — Forced-Flat attivo")
+        col1, col2, col3 = st.columns(3)
+        col1.metric("Trigger", overlay_state.get("trigger_date") or "n/d")
+        col2.metric("Chiusura forzata", overlay_state.get("action_date") or "n/d")
+        col3.metric("Fine finestra flat", overlay_state.get("flat_end_date") or "n/d")
+        st.info(
+            "Nessun nuovo ingresso da fare oggi: il portfolio resta piatto fino alla fine della finestra flat. "
+            "Lo screening continua a girare in background ma i candidati vengono solo registrati (SKIPPED), non comprati."
+        )
+        snapshot = overlay_state.get("snapshot_tickers") or []
+        if snapshot:
+            st.markdown(f"**Ticker chiusi al trigger ({len(snapshot)})**")
+            st.write(", ".join(snapshot))
+        return
+
+    if status == OVERLAY_STATUS_REENTRY:
+        st.warning("CHECK — Finestra di re-entry attiva")
+        col1, col2 = st.columns(2)
+        col1.metric("Trigger", overlay_state.get("trigger_date") or "n/d")
+        col2.metric("Sterilizzazione fino a", overlay_state.get("sterilization_end_date") or "n/d")
+
+        if overlay_state.get("reentry_done"):
+            st.success(f"Re-entry gia' eseguita il {overlay_state.get('reentry_date')}. Nessuna azione richiesta oggi.")
+            return
+
+        latest_bd = latest_date(state, "date")
+        if latest_bd is None:
+            st.info("Impossibile calcolare lo stato di re-entry: portfolio_state non disponibile.")
+            return
+
+        detail = describe_reentry_status(overlay_state, latest_bd)
+        vol_val = detail["vol_delta_10d"]
+        vol_label = f"{vol_val * 100:.1f}%" if vol_val is not None else "n/a"
+        thr_label = f"{detail['vol_threshold'] * 100:.0f}%"
+        vol_col1, vol_col2 = st.columns(2)
+        vol_col1.metric("vol_delta_10d corrente", vol_label, help=f"soglia re-entry: sotto {thr_label}")
+        if detail["vol_ok"]:
+            vol_col2.success("Mercato ricalmato — condizione volatilita' OK")
+        else:
+            vol_col2.warning("Mercato ancora agitato — re-entry rinviata")
+
+        st.markdown("**Ticker snapshot monitorati per re-entry**")
+        tick_df = pd.DataFrame(detail["tickers"])
+        if tick_df.empty:
+            st.caption("Nessun ticker in snapshot.")
+            return
+        st.dataframe(
+            tick_df,
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "ticker": "Ticker",
+                "close": st.column_config.NumberColumn("Close", format="%.2f"),
+                "sma50": st.column_config.NumberColumn("SMA50", format="%.2f"),
+                "sopra_sma50": st.column_config.CheckboxColumn("Sopra SMA50"),
+            },
+        )
+        qualifying = tick_df.loc[tick_df["sopra_sma50"]] if "sopra_sma50" in tick_df.columns else pd.DataFrame()
+        if detail["vol_ok"] and not qualifying.empty:
+            st.success(f"Condizioni soddisfatte per {len(qualifying)} ticker: rientreranno al prossimo lancio di run_live_sd.py.")
+        else:
+            st.caption("Nessuna azione da fare oggi: attendi che entrambe le condizioni siano vere.")
+        return
+
+    st.success("Flusso normale — nessun overlay attivo")
+    try:
+        archive = load_second_screen_archive()
+    except FileNotFoundError:
+        st.info("Nessun second_screen_passed disponibile.")
+        return
+
+    st.markdown(
+        f"**Da comprare oggi all'apertura** — screening del {archive.screen_date.strftime('%Y-%m-%d')}, "
+        f"{len(archive.rows)} candidati"
+    )
+    if archive.rows.empty:
+        st.info("Nessun candidato nel second screen piu' recente.")
+        return
+
+    rows: list[dict[str, object]] = []
+    for _, row in archive.rows.iterrows():
+        ticker = str(row.get("ticker", "")).strip().upper()
+        if not ticker:
+            continue
+        try:
+            payload = build_trade_console_payload(ticker, archive.screen_date, second_screen_row=row)
+        except Exception:
+            continue
+        estimated = payload.get("estimated_trade") or {}
+        multiplier = payload.get("multiplier_detail") or {}
+        dist = payload.get("dist_ema21_atr14_multiple")
+        if dist is not None and not pd.isna(dist):
+            entry_type = "Entry at open" if float(dist) > 0 else "U&R"
+        else:
+            entry_type = "N/D"
+        rows.append(
+            {
+                "ticker": ticker,
+                "bd": payload.get("bd"),
+                "tipo_entry": entry_type,
+                "entry_stimata": estimated.get("entry_proxy"),
+                "sl": estimated.get("stop_loss"),
+                "r_multiplier": multiplier.get("r_multiplier_final"),
+                "quantity": estimated.get("quantity"),
+                "target_2r": estimated.get("target_2r"),
+                "initial_value": estimated.get("initial_value"),
+            }
+        )
+
+    if not rows:
+        st.info("Nessun dato disponibile per i candidati del second screen.")
+        return
+
+    st.dataframe(
+        pd.DataFrame(rows),
+        width="stretch",
+        hide_index=True,
+        column_config={
+            "ticker": "Ticker",
+            "bd": st.column_config.DateColumn("BD prevista"),
+            "tipo_entry": "Tipo Entry",
+            "entry_stimata": st.column_config.NumberColumn("Entry stimata", format="%.2f"),
+            "sl": st.column_config.NumberColumn("SL", format="%.2f"),
+            "r_multiplier": st.column_config.NumberColumn("R multiplier", format="%.2f"),
+            "quantity": st.column_config.NumberColumn("Quantity"),
+            "target_2r": st.column_config.NumberColumn("Target 2R", format="%.2f"),
+            "initial_value": st.column_config.NumberColumn("Initial Value", format="%.2f"),
+        },
+    )
+
+
 def render_overview_tab(state: pd.DataFrame) -> None:
     st.subheader("Overview")
     latest_bd = latest_date(state, "date")
@@ -335,6 +484,42 @@ def render_overview_tab(state: pd.DataFrame) -> None:
     st.markdown("Comando operativo:")
     st.code("venv/bin/python scripts/run_live_sd.py", language="bash")
     st.caption("Premi Invio al prompt per usare la SD suggerita.")
+
+    if not state.empty:
+        sig_df = compute_flat_out_signal(state)
+        last_sig = sig_df.iloc[-1]
+        vol_val = last_sig.get("vol_delta_10d")
+        triggered = bool(last_sig.get("flat_out_triggered", False))
+        vol_label = f"{vol_val * 100:.1f}%" if pd.notna(vol_val) else "n/a"
+        thr_label = f"soglia {int(VOL_THR * 100)}%"
+        st.markdown("**Flat-Out Signal**")
+        sig_col1, sig_col2 = st.columns(2)
+        sig_col1.metric("vol_delta_10d", vol_label, help=thr_label)
+        if triggered:
+            sig_col2.error("FLAT-OUT TRIGGERED")
+        else:
+            sig_col2.success("OK — nessun trigger")
+
+        overlay_state = load_overlay_state()
+        overlay_status = overlay_state.get("status", OVERLAY_STATUS_INACTIVE)
+        st.markdown("**Forced-Flat Overlay**")
+        if overlay_status == OVERLAY_STATUS_INACTIVE:
+            st.success("INACTIVE — nessun overlay attivo")
+        elif overlay_status == OVERLAY_STATUS_ACTIVE_FLAT:
+            st.error(
+                f"ACTIVE_FLAT — trigger {overlay_state.get('trigger_date')}, "
+                f"flat fino a {overlay_state.get('flat_end_date')} "
+                f"({len(overlay_state.get('snapshot_tickers') or [])} ticker in snapshot)"
+            )
+        elif overlay_status == OVERLAY_STATUS_REENTRY:
+            reentry_note = (
+                f"re-entry fatta il {overlay_state.get('reentry_date')}"
+                if overlay_state.get("reentry_done")
+                else "in attesa di condizioni di re-entry"
+            )
+            st.warning(
+                f"REENTRY_WINDOW — sterilizzazione fino a {overlay_state.get('sterilization_end_date')}, {reentry_note}"
+            )
 
     rows = [
         {"item": "Workspace Root", "value": str(BASE_DIR)},
@@ -708,6 +893,13 @@ def render_second_screen_tab() -> None:
         return
 
     st.caption(f"Risultati del second screen per SD {selected_sd.strftime('%Y-%m-%d')}.")
+    if st.button("Push Telegram", key="push_telegram_second_screen"):
+        with st.spinner("Invio in corso..."):
+            try:
+                push_sd_completed(selected_sd)
+                st.success(f"Messaggio Telegram inviato per SD {selected_sd.strftime('%Y-%m-%d')}.")
+            except Exception as exc:
+                st.error(f"Errore invio Telegram: {exc}")
     render_second_screen_summary_metrics(second_all_df, second_passed_df)
 
     st.markdown("### Parametri Second Screen")
@@ -774,7 +966,7 @@ def render_second_screen_tab() -> None:
     render_second_screen_last_90_days_chart(selected_sd)
 
 
-def render_portfolio_tab(state: pd.DataFrame, positions: pd.DataFrame, actions: pd.DataFrame) -> None:
+def render_portfolio_tab(state: pd.DataFrame, positions: pd.DataFrame, actions: pd.DataFrame, closed_df: pd.DataFrame) -> None:
     st.subheader("Portfolio")
     if state.empty:
         st.warning("Nessun portfolio_state_daily.csv disponibile.")
@@ -793,6 +985,136 @@ def render_portfolio_tab(state: pd.DataFrame, positions: pd.DataFrame, actions: 
     st.markdown("Ultimo state")
     st.dataframe(state.tail(12), width="stretch", hide_index=True)
 
+    st.markdown("**Flat-Out Signal — vol_delta_10d**")
+    sig_df = compute_flat_out_signal(state)
+    sig_df["date"] = pd.to_datetime(sig_df["date"])
+    sig_df["ewma_vol_10d_ago"] = sig_df["ewma_vol"].shift(LOOKBACK_DAYS)
+    sig_df["open_positions_10d_ago"] = sig_df["open_positions_count"].shift(LOOKBACK_DAYS)
+
+    last_sig_row = sig_df.iloc[-1]
+    cur_vol_delta = last_sig_row.get("vol_delta_10d")
+    cur_ewma_vol = last_sig_row.get("ewma_vol")
+    cur_ewma_vol_10d_ago = last_sig_row.get("ewma_vol_10d_ago")
+    cur_positions = last_sig_row.get("open_positions_count")
+    cur_positions_10d_ago = last_sig_row.get("open_positions_10d_ago")
+    cur_triggered = bool(last_sig_row.get("flat_out_triggered", False))
+    positions_armed = (
+        pd.notna(cur_positions) and cur_positions >= MIN_POSITIONS
+        and pd.notna(cur_positions_10d_ago) and cur_positions_10d_ago >= MIN_POSITIONS
+    )
+
+    status_col1, status_col2, status_col3, status_col4, status_col5 = st.columns(5)
+    status_col1.metric(
+        "vol_delta_10d",
+        f"{cur_vol_delta * 100:.1f}%" if pd.notna(cur_vol_delta) else "n/a",
+        help=f"soglia {int(VOL_THR * 100)}%",
+    )
+    status_col2.metric(
+        "EWMA vol oggi / 10gg fa",
+        f"{cur_ewma_vol:.4f}" if pd.notna(cur_ewma_vol) else "n/a",
+        f"{cur_ewma_vol_10d_ago:.4f} 10gg fa" if pd.notna(cur_ewma_vol_10d_ago) else "n/a 10gg fa",
+    )
+    status_col3.metric(
+        "Posizioni correnti",
+        f"{int(cur_positions)}" if pd.notna(cur_positions) else "n/a",
+        help=f"minimo richiesto {MIN_POSITIONS}",
+    )
+    status_col4.metric(
+        "Posizioni 10gg fa",
+        f"{int(cur_positions_10d_ago)}" if pd.notna(cur_positions_10d_ago) else "n/a",
+        help=f"minimo richiesto {MIN_POSITIONS}",
+    )
+    if cur_triggered:
+        status_col5.error("TRIGGERED")
+    elif not positions_armed:
+        status_col5.warning("NON ARMATO")
+    else:
+        status_col5.success("OK")
+
+    display_cols = [
+        "date",
+        "ewma_vol",
+        "ewma_vol_10d_ago",
+        "vol_delta_10d",
+        "open_positions_count",
+        "open_positions_10d_ago",
+        "flat_out_triggered",
+    ]
+    table_df = sig_df[display_cols].copy()
+    table_df["vol_delta_10d"] = table_df["vol_delta_10d"] * 100
+
+    st.markdown("Ultimi 5 giorni di trading")
+    st.dataframe(
+        table_df.tail(5).sort_values("date", ascending=False),
+        width="stretch",
+        hide_index=True,
+        column_config={
+            "date": st.column_config.DateColumn("Data"),
+            "ewma_vol": st.column_config.NumberColumn("EWMA vol oggi", format="%.4f"),
+            "ewma_vol_10d_ago": st.column_config.NumberColumn("EWMA vol 10gg fa", format="%.4f"),
+            "vol_delta_10d": st.column_config.NumberColumn("vol_delta_10d", format="%.1f%%"),
+            "open_positions_count": st.column_config.NumberColumn("Posizioni correnti"),
+            "open_positions_10d_ago": st.column_config.NumberColumn("Posizioni 10gg fa"),
+            "flat_out_triggered": st.column_config.CheckboxColumn("Triggered"),
+        },
+    )
+
+    st.markdown("Storico attivazioni")
+    triggered_history = table_df[table_df["flat_out_triggered"]].sort_values("date", ascending=False)
+    if triggered_history.empty:
+        st.caption("Nessuna attivazione storica.")
+    else:
+        st.dataframe(
+            triggered_history,
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "date": st.column_config.DateColumn("Data"),
+                "ewma_vol": st.column_config.NumberColumn("EWMA vol oggi", format="%.4f"),
+                "ewma_vol_10d_ago": st.column_config.NumberColumn("EWMA vol 10gg fa", format="%.4f"),
+                "vol_delta_10d": st.column_config.NumberColumn("vol_delta_10d", format="%.1f%%"),
+                "open_positions_count": st.column_config.NumberColumn("Posizioni correnti"),
+                "open_positions_10d_ago": st.column_config.NumberColumn("Posizioni 10gg fa"),
+                "flat_out_triggered": st.column_config.CheckboxColumn("Triggered"),
+            },
+        )
+
+    sig_plot = sig_df[sig_df["vol_delta_10d"].notna()][["date", "vol_delta_10d", "flat_out_triggered"]].copy()
+    sig_plot["vol_pct"] = sig_plot["vol_delta_10d"] * 100
+
+    thr_pct = VOL_THR * 100
+    triggered_rows = sig_plot[sig_plot["flat_out_triggered"]]
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(
+        x=sig_plot["date"],
+        y=sig_plot["vol_pct"],
+        mode="lines+markers",
+        line=dict(color="#4C9BE8", width=2),
+        marker=dict(color="#4C9BE8", size=5),
+        hovertemplate="%{x|%Y-%m-%d}<br>vol_delta: %{y:.1f}%<extra></extra>",
+        name="vol_delta_10d",
+    ))
+    if not triggered_rows.empty:
+        fig.add_trace(go.Scatter(
+            x=triggered_rows["date"],
+            y=triggered_rows["vol_pct"],
+            mode="markers",
+            marker=dict(color="red", size=10, symbol="triangle-up"),
+            hovertemplate="%{x|%Y-%m-%d}<br>vol_delta: %{y:.1f}% ⚠<extra></extra>",
+            name="TRIGGERED",
+        ))
+    fig.add_hline(y=thr_pct, line_dash="dash", line_color="red", line_width=1)
+    fig.update_layout(
+        height=250,
+        margin=dict(l=0, r=0, t=10, b=0),
+        yaxis=dict(range=[-30, 100], title="vol_delta_10d (%)"),
+        xaxis=dict(title="Data"),
+        hovermode="x unified",
+        legend=dict(orientation="h", y=1.1),
+        showlegend=True,
+    )
+    st.plotly_chart(fig, use_container_width=True)
+
     if not positions.empty and latest_bd is not None:
         latest_positions = positions.loc[to_date_series(positions["date"]).eq(latest_bd)].copy()
         open_positions = latest_positions.loc[latest_positions["is_open"].astype(str).str.lower().isin(["true", "1"])]
@@ -809,6 +1131,41 @@ def render_portfolio_tab(state: pd.DataFrame, positions: pd.DataFrame, actions: 
             "position_status",
         ]
         st.dataframe(open_positions[[c for c in cols if c in open_positions.columns]], width="stretch", hide_index=True)
+
+    st.markdown("Ultimi 5 trade conclusi")
+    if closed_df.empty:
+        st.caption("Nessun trade concluso disponibile.")
+    else:
+        last_closed = closed_df.sort_values("close_date", ascending=False).head(5)
+        closed_cols = [
+            "close_date",
+            "ticker",
+            "bd",
+            "realized_r_total",
+            "outcome",
+            "close_reason",
+            "holding_days",
+            "r_multiplier",
+        ]
+        last_closed_display = last_closed[[c for c in closed_cols if c in last_closed.columns]].copy()
+
+        def _highlight_stop_loss(row: pd.Series) -> list[str]:
+            is_stop_loss = str(row.get("close_reason", "")) in {"initial_SL", "1_SL", "2_SL", "STOP_LOSS"}
+            style = "background-color: rgba(255, 0, 0, 0.18)" if is_stop_loss else ""
+            return [style] * len(row)
+
+        st.dataframe(
+            last_closed_display.style.apply(_highlight_stop_loss, axis=1),
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "close_date": st.column_config.DateColumn("Data chiusura"),
+                "bd": st.column_config.DateColumn("BD entry"),
+                "realized_r_total": st.column_config.NumberColumn("Realized R", format="%.2f"),
+                "holding_days": st.column_config.NumberColumn("Giorni in posizione"),
+                "r_multiplier": st.column_config.NumberColumn("R multiplier", format="%.2f"),
+            },
+        )
 
     if not actions.empty and latest_bd is not None:
         latest_actions = actions.loc[to_date_series(actions["action_date"]).eq(latest_bd)].copy()
@@ -1347,7 +1704,7 @@ def render_trade_console_tab() -> None:
     if not breadth_history.empty and "effective_date" in breadth_history.columns:
         breadth_df = breadth_history.copy()
         breadth_df["effective_date"] = pd.to_datetime(breadth_df["effective_date"], errors="coerce").dt.normalize()
-        breadth_row = breadth_df.loc[breadth_df["effective_date"] == selected_sd].tail(1)
+        breadth_row = breadth_df.loc[breadth_df["effective_date"] <= selected_sd].tail(1)
         if not breadth_row.empty:
             raw_above_sma20 = pd.to_numeric(breadth_row.iloc[-1].get("above_sma20_pct"), errors="coerce")
             raw_p20 = pd.to_numeric(breadth_row.iloc[-1].get("above_sma20_pct_p20"), errors="coerce")
@@ -1472,6 +1829,7 @@ def render_trade_console_tab() -> None:
                 float(effective_risk_amount),
             )
             total_initial_risk = risk_per_share * adjusted_quantity
+            initial_required_capital_est = float(trade_result.entry_price) * adjusted_quantity
             trade_col1, trade_col2, trade_col3, trade_col4, trade_col5, trade_col6 = st.columns(6)
             trade_col1.metric("BD", pd.Timestamp(trade_result.buy_date).strftime("%Y-%m-%d"))
             trade_col2.metric("Entry Type", entry_type)
@@ -1479,11 +1837,12 @@ def render_trade_console_tab() -> None:
             trade_col4.metric("Initial SL", f"{float(trade_result.initial_stop_loss):.2f}")
             trade_col5.metric(f"R con mult ({effective_r_multiplier:.2f}R)", f"{effective_risk_amount:.2f}")
             trade_col6.metric("Quantity", str(adjusted_quantity))
-            trade_col7, trade_col8, trade_col9, trade_col10 = st.columns(4)
+            trade_col7, trade_col8, trade_col9, trade_col10, trade_col11 = st.columns(5)
             trade_col7.metric("Risk per share", f"{risk_per_share:.2f}")
             trade_col8.metric("Total initial risk", f"{total_initial_risk:.2f}")
             trade_col9.metric("Final SL", f"{float(trade_result.stop_loss):.2f}")
             trade_col10.metric("Target Price 2R", f"{float(trade_result.entry_price) + (risk_per_share * 2.0):.2f}")
+            trade_col11.metric("Initial Required Capital Est.", f"{initial_required_capital_est:.2f}")
 
             lifecycle_rows = [
                 {
@@ -1513,6 +1872,7 @@ def render_trade_console_tab() -> None:
                 float(effective_risk_amount),
             )
             total_initial_risk = estimated_risk_per_share * adjusted_quantity
+            initial_required_capital_est = estimated_entry * adjusted_quantity
             est_col1, est_col2, est_col3, est_col4, est_col5, est_col6 = st.columns(6)
             est_col1.metric("BD stimata", bd.strftime("%Y-%m-%d"))
             est_col2.metric("Entry Type", entry_type)
@@ -1520,10 +1880,11 @@ def render_trade_console_tab() -> None:
             est_col4.metric("SL stimato", f"{estimated_stop:.2f}")
             est_col5.metric(f"R con mult ({effective_r_multiplier:.2f}R)", f"{effective_risk_amount:.2f}")
             est_col6.metric("Quantity", str(adjusted_quantity))
-            est_col7, est_col8, est_col9 = st.columns(3)
+            est_col7, est_col8, est_col9, est_col10 = st.columns(4)
             est_col7.metric("Risk per share", f"{estimated_risk_per_share:.2f}")
             est_col8.metric("Total initial risk", f"{total_initial_risk:.2f}")
             est_col9.metric("Target Price 2R", f"{estimated_entry + (estimated_risk_per_share * 2.0):.2f}")
+            est_col10.metric("Initial Required Capital Est.", f"{initial_required_capital_est:.2f}")
             with st.expander("Dettaglio stima pre-trade"):
                 st.write(str(estimated_trade.get("stop_loss_reason", "")))
     else:
@@ -1766,6 +2127,14 @@ def build_closed_positions_summary(positions: pd.DataFrame, actions: pd.DataFram
         slope_df = pd.concat(slope_rows, ignore_index=True)
         summary = summary.merge(slope_df.drop_duplicates(subset=["screen_date", "ticker"]), on=["screen_date", "ticker"], how="left")
 
+    if "close_reason" in summary.columns and "first_take_profit_done" in summary.columns and "second_exit_done" in summary.columns:
+        is_stop_loss = summary["close_reason"].astype(str).str.upper() == "STOP_LOSS"
+        took_partial_1 = summary["first_take_profit_done"].fillna(False).astype(bool)
+        took_partial_2 = summary["second_exit_done"].fillna(False).astype(bool)
+        summary.loc[is_stop_loss & ~took_partial_1, "close_reason"] = "initial_SL"
+        summary.loc[is_stop_loss & took_partial_1 & ~took_partial_2, "close_reason"] = "1_SL"
+        summary.loc[is_stop_loss & took_partial_2, "close_reason"] = "2_SL"
+
     summary = summary.sort_values(["bd", "close_date", "ticker", "position_id"]).reset_index(drop=True)
     return summary
 
@@ -1924,9 +2293,11 @@ def main() -> None:
 
     closed_df = build_closed_positions_summary(positions, actions, state)
 
-    overview_tab, market_tab, first_screen_tab, second_screen_tab, portfolio_tab, month_tab, year_tab, consuntivo_tab, balance_tab, entry_context_tab, operations_tab, trade_console_tab = st.tabs(
-        ["Overview", "Market", "First Screen", "Second Screen", "Portfolio", "Mese", "Anno", "Consuntivo", "Balance", "Entry Context", "Operazioni", "Trade Console"]
+    daily_actions_tab, overview_tab, market_tab, first_screen_tab, second_screen_tab, portfolio_tab, month_tab, year_tab, consuntivo_tab, balance_tab, entry_context_tab, operations_tab, trade_console_tab = st.tabs(
+        ["Azioni Oggi", "Overview", "Market", "First Screen", "Second Screen", "Portfolio", "Mese", "Anno", "Consuntivo", "Balance", "Entry Context", "Operazioni", "Trade Console"]
     )
+    with daily_actions_tab:
+        render_daily_actions_tab(state)
     with overview_tab:
         render_overview_tab(state)
     with market_tab:
@@ -1936,7 +2307,7 @@ def main() -> None:
     with second_screen_tab:
         render_second_screen_tab()
     with portfolio_tab:
-        render_portfolio_tab(state, positions, actions)
+        render_portfolio_tab(state, positions, actions, closed_df)
     with month_tab:
         render_month_tab(closed_df)
     with year_tab:

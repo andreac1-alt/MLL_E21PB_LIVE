@@ -9,6 +9,8 @@ from core.portfolio.ids import build_portfolio_id, build_position_id
 from core.portfolio.etf_context import ensure_etf_context_for_sd
 from core.portfolio.paths import get_portfolio_full_dir, get_portfolio_yearly_dir
 from core.portfolio.momentum_signal import load_momentum_signal, save_momentum_signal
+from core.risk.flat_out_signal import compute_flat_out_signal
+from core.risk.forced_flat_overlay import load_state as load_overlay_state
 from core.portfolio.schema import (
     PORTFOLIO_ACTIONS_DAILY_COLUMNS,
     PORTFOLIO_POSITIONS_DAILY_COLUMNS,
@@ -857,6 +859,25 @@ def build_state_for_bd(
     drawdown_mtm_r = min(previous_drawdown, equity_mtm_r - max(previous_equity, equity_mtm_r))
     open_tickers = ",".join(sorted(open_positions["ticker"].astype(str).str.upper().unique())) if not open_positions.empty else ""
 
+    today_row = pd.DataFrame(
+        [{
+            "date": pd.Timestamp(buy_date).normalize(),
+            "unrealized_r": unrealized_r,
+            "open_positions_count": int(len(open_positions)),
+        }]
+    )
+    signal_history = previous_state.copy()
+    if not signal_history.empty:
+        signal_history["date"] = pd.to_datetime(signal_history["date"], errors="coerce").dt.normalize()
+        signal_history["unrealized_r"] = pd.to_numeric(signal_history["unrealized_r"], errors="coerce")
+        signal_history["open_positions_count"] = pd.to_numeric(signal_history["open_positions_count"], errors="coerce")
+        signal_history = signal_history[["date", "unrealized_r", "open_positions_count"]]
+    signal_input = pd.concat([signal_history, today_row], ignore_index=True) if not signal_history.empty else today_row
+    signal_result = compute_flat_out_signal(signal_input)
+    vol_delta_10d = signal_result.iloc[-1].get("vol_delta_10d")
+
+    overlay_status = load_overlay_state(strategy_id, variant_id).get("status", "")
+
     return pd.DataFrame(
         [
             {
@@ -877,6 +898,8 @@ def build_state_for_bd(
                 "blue_on": False,
                 "has_carry_positions": False,
                 "open_tickers": open_tickers,
+                "vol_delta_10d": round(float(vol_delta_10d), 4) if pd.notna(vol_delta_10d) else "",
+                "overlay_status": overlay_status,
             }
         ],
         columns=PORTFOLIO_STATE_DAILY_COLUMNS,
