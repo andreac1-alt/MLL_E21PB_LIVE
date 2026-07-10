@@ -329,89 +329,75 @@ def render_header(state: pd.DataFrame) -> None:
         st.warning("Portfolio state non trovato.")
 
 
-def render_daily_actions_tab(state: pd.DataFrame) -> None:
-    st.subheader("Azioni Oggi")
-    st.caption("Riepilogo delle azioni operative da fare oggi, in base allo stato dell'overlay forced-flat.")
+def render_reentry_section(overlay_state: dict, next_bd: pd.Timestamp | None) -> None:
+    """Sezione 'Re-entry post forced-flat': check VIX/SMA50 sulla SD e ticker in rientro.
 
-    overlay_state = load_overlay_state()
-    status = overlay_state.get("status", OVERLAY_STATUS_INACTIVE)
-
-    if status == OVERLAY_STATUS_ACTIVE_FLAT:
-        st.error("STANDBY — Forced-Flat attivo")
-        col1, col2, col3 = st.columns(3)
-        col1.metric("Trigger", overlay_state.get("trigger_date") or "n/d")
-        col2.metric("Chiusura forzata", overlay_state.get("action_date") or "n/d")
-        col3.metric("Fine finestra flat", overlay_state.get("flat_end_date") or "n/d")
-        st.info(
-            "Nessun nuovo ingresso da fare oggi: il portfolio resta piatto fino alla fine della finestra flat. "
-            "Lo screening continua a girare in background ma i candidati vengono solo registrati (SKIPPED), non comprati."
-        )
-        snapshot = overlay_state.get("snapshot_tickers") or []
-        if snapshot:
-            st.markdown(f"**Ticker chiusi al trigger ({len(snapshot)})**")
-            st.write(", ".join(snapshot))
+    Va mostrata sia quando l'overlay e' gia' in reentry_window, sia la sera prima
+    (overlay ancora active_flat ma la BD successiva e' gia' oltre flat_end_date):
+    il check usa solo dati della SD gia' chiusa, quindi il risultato e' identico
+    in entrambi i casi — cambia solo quando lo si guarda.
+    """
+    if overlay_state.get("reentry_done"):
+        st.success(f"Re-entry gia' eseguita il {overlay_state.get('reentry_date')}. Nessuna azione richiesta oggi.")
         return
 
-    if status == OVERLAY_STATUS_REENTRY:
-        st.warning("CHECK — Finestra di re-entry attiva")
-        col1, col2 = st.columns(2)
-        col1.metric("Trigger", overlay_state.get("trigger_date") or "n/d")
-        col2.metric("Sterilizzazione fino a", overlay_state.get("sterilization_end_date") or "n/d")
-
-        if overlay_state.get("reentry_done"):
-            st.success(f"Re-entry gia' eseguita il {overlay_state.get('reentry_date')}. Nessuna azione richiesta oggi.")
-            return
-
-        latest_bd = latest_date(state, "date")
-        if latest_bd is None:
-            st.info("Impossibile calcolare lo stato di re-entry: portfolio_state non disponibile.")
-            return
-
-        detail = describe_reentry_status(overlay_state, latest_bd)
-        vol_val = detail["vol_delta_10d"]
-        vol_label = f"{vol_val * 100:.1f}%" if vol_val is not None else "n/a"
-        thr_label = f"{detail['vol_threshold'] * 100:.0f}%"
-        vol_col1, vol_col2 = st.columns(2)
-        vol_col1.metric("vol_delta_10d corrente", vol_label, help=f"soglia re-entry: sotto {thr_label}")
-        if detail["vol_ok"]:
-            vol_col2.success("Mercato ricalmato — condizione volatilita' OK")
-        else:
-            vol_col2.warning("Mercato ancora agitato — re-entry rinviata")
-
-        st.markdown("**Ticker snapshot monitorati per re-entry**")
-        tick_df = pd.DataFrame(detail["tickers"])
-        if tick_df.empty:
-            st.caption("Nessun ticker in snapshot.")
-            return
-        st.dataframe(
-            tick_df,
-            width="stretch",
-            hide_index=True,
-            column_config={
-                "ticker": "Ticker",
-                "close": st.column_config.NumberColumn("Close", format="%.2f"),
-                "sma50": st.column_config.NumberColumn("SMA50", format="%.2f"),
-                "sopra_sma50": st.column_config.CheckboxColumn("Sopra SMA50"),
-            },
-        )
-        qualifying = tick_df.loc[tick_df["sopra_sma50"]] if "sopra_sma50" in tick_df.columns else pd.DataFrame()
-        if detail["vol_ok"] and not qualifying.empty:
-            st.success(f"Condizioni soddisfatte per {len(qualifying)} ticker: rientreranno al prossimo lancio di run_live_sd.py.")
-        else:
-            st.caption("Nessuna azione da fare oggi: attendi che entrambe le condizioni siano vere.")
+    if next_bd is None:
+        st.info("Impossibile calcolare la prossima BD dal calendario NYSE.")
         return
 
-    st.success("Flusso normale — nessun overlay attivo")
+    detail = describe_reentry_status(overlay_state, next_bd)
+    st.caption(
+        f"Check su SD {detail['screen_date']} (ultima chiusura nota) per l'ingresso alla prossima BD {next_bd.strftime('%Y-%m-%d')}."
+    )
+    vix_close = detail["vix_close"]
+    vix_sma21 = detail["vix_sma21"]
+    vix_label = f"{vix_close:.2f}" if vix_close is not None else "n/a"
+    thr_label = f"{detail['vix_threshold']:.0f}"
+    sma21_label = f"{vix_sma21:.2f}" if vix_sma21 is not None else "n/a"
+    vol_col1, vol_col2 = st.columns(2)
+    vol_col1.metric("VIX corrente", vix_label, help=f"calmo se VIX < {thr_label} e VIX < propria SMA21 ({sma21_label})")
+    if detail["market_calm"]:
+        vol_col2.success("Mercato ricalmato — condizione VIX OK")
+    else:
+        vol_col2.warning("Mercato ancora agitato — re-entry rinviata")
+
+    st.markdown("**Ticker snapshot monitorati per re-entry**")
+    tick_df = pd.DataFrame(detail["tickers"])
+    if tick_df.empty:
+        st.caption("Nessun ticker in snapshot.")
+        return
+    qualifying = tick_df.loc[tick_df["sopra_sma50"]] if "sopra_sma50" in tick_df.columns else pd.DataFrame()
+    if not qualifying.empty:
+        st.write(", ".join(qualifying["ticker"].astype(str)))
+    st.dataframe(
+        tick_df,
+        width="stretch",
+        hide_index=True,
+        column_config={
+            "ticker": "Ticker",
+            "close": st.column_config.NumberColumn("Close", format="%.2f"),
+            "sma50": st.column_config.NumberColumn("SMA50", format="%.2f"),
+            "sopra_sma50": st.column_config.CheckboxColumn("Sopra SMA50"),
+        },
+    )
+    if detail["market_calm"] and not qualifying.empty:
+        st.success(f"Condizioni soddisfatte per {len(qualifying)} ticker: rientreranno al prossimo lancio di run_live_sd.py.")
+    else:
+        st.caption("Nessuna azione da fare: attendi che entrambe le condizioni siano vere.")
+
+
+def render_e21_candidates_section(*, blocked: bool) -> None:
+    """Sezione ticker da strategia MLL_E21PB (ultimo second_screen_passed disponibile)."""
     try:
         archive = load_second_screen_archive()
     except FileNotFoundError:
         st.info("Nessun second_screen_passed disponibile.")
         return
 
-    st.markdown(
-        f"**Da comprare oggi all'apertura** — screening del {archive.screen_date.strftime('%Y-%m-%d')}, "
-        f"{len(archive.rows)} candidati"
-    )
+    header = "Ticker da strategia E21" if blocked else "Da comprare oggi all'apertura"
+    st.markdown(f"**{header}** — screening del {archive.screen_date.strftime('%Y-%m-%d')}, {len(archive.rows)} candidati")
+    if blocked:
+        st.caption("Overlay forced-flat attivo: questi candidati vengono registrati come SKIPPED, non comprati.")
     if archive.rows.empty:
         st.info("Nessun candidato nel second screen piu' recente.")
         return
@@ -466,6 +452,60 @@ def render_daily_actions_tab(state: pd.DataFrame) -> None:
             "initial_value": st.column_config.NumberColumn("Initial Value", format="%.2f"),
         },
     )
+
+
+def render_daily_actions_tab(state: pd.DataFrame) -> None:
+    st.subheader("Azioni Oggi")
+    st.caption("Riepilogo delle azioni operative da fare oggi, in base allo stato dell'overlay forced-flat.")
+
+    overlay_state = load_overlay_state()
+    status = overlay_state.get("status", OVERLAY_STATUS_INACTIVE)
+    latest_bd = latest_date(state, "date")
+    next_bd = next_market_session(latest_bd) if latest_bd is not None else None
+
+    flat_end_raw = overlay_state.get("flat_end_date")
+    reentry_due = status == OVERLAY_STATUS_REENTRY or (
+        status == OVERLAY_STATUS_ACTIVE_FLAT
+        and flat_end_raw
+        and next_bd is not None
+        and next_bd > pd.Timestamp(flat_end_raw)
+    )
+
+    if status == OVERLAY_STATUS_ACTIVE_FLAT and not reentry_due:
+        st.error("STANDBY — Forced-Flat attivo")
+        col1, col2, col3 = st.columns(3)
+        col1.metric("Trigger", overlay_state.get("trigger_date") or "n/d")
+        col2.metric("Chiusura forzata", overlay_state.get("action_date") or "n/d")
+        col3.metric("Fine finestra flat", overlay_state.get("flat_end_date") or "n/d")
+        st.info(
+            "Nessun nuovo ingresso da fare oggi: il portfolio resta piatto fino alla fine della finestra flat. "
+            "Lo screening continua a girare in background ma i candidati vengono solo registrati (SKIPPED), non comprati."
+        )
+        snapshot = overlay_state.get("snapshot_tickers") or []
+        if snapshot:
+            st.markdown(f"**Ticker chiusi al trigger ({len(snapshot)})**")
+            st.write(", ".join(snapshot))
+        return
+
+    if reentry_due:
+        if status == OVERLAY_STATUS_ACTIVE_FLAT:
+            st.warning(f"Finestra flat conclusa il {overlay_state.get('flat_end_date')} — verifica re-entry per la prossima BD")
+        else:
+            st.warning("CHECK — Finestra di re-entry attiva")
+        col1, col2 = st.columns(2)
+        col1.metric("Trigger", overlay_state.get("trigger_date") or "n/d")
+        col2.metric("Sterilizzazione fino a", overlay_state.get("sterilization_end_date") or "n/d")
+
+        st.markdown("#### Re-entry post forced-flat")
+        render_reentry_section(overlay_state, next_bd)
+
+        st.divider()
+        st.markdown("#### Entry da strategia MLL_E21PB")
+        render_e21_candidates_section(blocked=True)
+        return
+
+    st.success("Flusso normale — nessun overlay attivo")
+    render_e21_candidates_section(blocked=False)
 
 
 def render_overview_tab(state: pd.DataFrame) -> None:
@@ -1683,7 +1723,8 @@ def render_trade_console_tab() -> None:
 
     momentum_value = None
     momentum_qualified = None
-    momentum_reference_date = previous_market_session(previous_market_session(bd) or bd)
+    momentum_threshold = None
+    momentum_reference_date = previous_market_session(bd)
     momentum_signal_df = load_momentum_signal(DEFAULT_STRATEGY_ID, DEFAULT_VARIANT_ID, layer="live")
     if momentum_reference_date is not None and not momentum_signal_df.empty:
         momentum_row = momentum_signal_df.loc[momentum_signal_df["bd"] == momentum_reference_date].tail(1)
@@ -1691,6 +1732,9 @@ def render_trade_console_tab() -> None:
             raw_momentum_value = pd.to_numeric(momentum_row.iloc[-1].get("prev_momentum_5d_sum"), errors="coerce")
             if pd.notna(raw_momentum_value):
                 momentum_value = float(raw_momentum_value)
+            raw_momentum_threshold = pd.to_numeric(momentum_row.iloc[-1].get("prev_momentum_5d_median_threshold"), errors="coerce")
+            if pd.notna(raw_momentum_threshold):
+                momentum_threshold = float(raw_momentum_threshold)
             bootstrap_neutral = bool(momentum_row.iloc[-1].get("bootstrap_neutral", False))
             raw_momentum_top_half = bool(momentum_row.iloc[-1].get("prev_momentum_5d_top_half", False))
             momentum_qualified = raw_momentum_top_half and not bootstrap_neutral
@@ -1749,8 +1793,9 @@ def render_trade_console_tab() -> None:
             delta=format_yes_no(slope_qualified),
             delta_color=metric_delta_color(slope_qualified),
         )
+        momentum_threshold_label = "N/D" if momentum_threshold is None else f"{momentum_threshold:.2f}R"
         mult_col2.metric(
-            "Momentum 5d in R (BD-2)",
+            f"Momentum 5d in R > mediana ({momentum_threshold_label})",
             "N/D" if momentum_value is None else f"{float(momentum_value):.2f}R",
             delta=(
                 format_yes_no(momentum_qualified)

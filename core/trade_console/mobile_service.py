@@ -41,7 +41,6 @@ BREADTH_P20_ADD = 0.25
 BREADTH_P10_ADD = 0.50
 ETF_PASS_MULTIPLIER = 1.25
 ETF_FAIL_MULTIPLIER = 0.50
-MOM5D_BOOTSTRAP_MIN = 4
 
 
 @dataclass
@@ -171,12 +170,8 @@ def get_mom5d_info_for_sd(sd: pd.Timestamp) -> tuple[float | None, float | None,
     mom5d_pass = bool(latest.get("prev_momentum_5d_top_half", False)) and not bool(latest.get("bootstrap_neutral", False))
     raw_val = pd.to_numeric(latest.get("prev_momentum_5d_sum"), errors="coerce")
     mom5d_value = float(raw_val) if pd.notna(raw_val) else None
-    valid_values = signal_df.loc[
-        (signal_df["bd"] <= sd_ts)
-        & signal_df["prev_momentum_5d_sum"].notna()
-        & ~signal_df["bootstrap_neutral"]
-    ]["prev_momentum_5d_sum"]
-    mom5d_threshold = float(valid_values.quantile(0.50)) if len(valid_values) >= MOM5D_BOOTSTRAP_MIN else None
+    raw_threshold = pd.to_numeric(latest.get("prev_momentum_5d_median_threshold"), errors="coerce")
+    mom5d_threshold = float(raw_threshold) if pd.notna(raw_threshold) else None
     return mom5d_value, mom5d_threshold, mom5d_pass
 
 

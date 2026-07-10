@@ -7,7 +7,12 @@ import pandas as pd
 
 from core.portfolio.paths import get_portfolio_full_dir
 from core.risk.flat_out_signal import compute_flat_out_signal
-from core.trade_state import LIVE_STATUSES, normalize_trade_state_df, trade_state_path_for_date
+from core.trade_state import (
+    LIVE_STATUSES,
+    normalize_trade_state_df,
+    previous_market_session,
+    trade_state_path_for_date,
+)
 from tools.strategy_EMA21_SMA50 import load_cached_price_history
 
 DEFAULT_STRATEGY_ID = "MLL_PB"
@@ -17,7 +22,9 @@ DEFAULT_MARKET_CALENDAR = "NYSE"
 # Parametri identici alla logica FROZEN (experiments/forced_flat), adattati alla cadenza live.
 FLAT_DAYS = 20
 STERILIZE_DAYS = 40
-VOL_THR_REENTRY = 0.70
+VIX_TICKER = "^VIX"
+VIX_ABS_THRESHOLD = 20.0
+VIX_SMA_WINDOW = 21
 
 OVERLAY_STATUS_INACTIVE = "inactive"
 OVERLAY_STATUS_ACTIVE_FLAT = "active_flat"
@@ -175,12 +182,46 @@ def check_and_update_overlay(
     return state
 
 
-def build_reentry_candidates(state: dict, buy_date: pd.Timestamp, *, strategy_id: str = DEFAULT_STRATEGY_ID, variant_id: str = DEFAULT_VARIANT_ID) -> list[str]:
-    """Durante REENTRY_WINDOW: ritorna i ticker snapshot da far rientrare oggi, se non gia' fatto.
+def _vix_market_calm(as_of_date: pd.Timestamp) -> tuple[bool | None, dict]:
+    """Mercato calmo se VIX < soglia assoluta E VIX < propria SMA21. None se dati insufficienti.
 
-    Condizioni (entrambe il primo giorno in cui sono vere):
-      - vol_delta_10d < VOL_THR_REENTRY (mercato ricalmato)
-      - Close del ticker > SMA50 alla BD corrente
+    Sostituisce il vecchio check su vol_delta_10d del portfolio: durante la finestra di
+    re-entry il portfolio ha 0 posizioni aperte, quindi quel segnale restava congelato a
+    ~0 (condizione sempre banalmente vera, non un vero indicatore di calma di mercato).
+    Logica e soglie validate in MLL1_E21PB_FROZEN
+    (experiments/forced_flat/reentry_regime_filter_20260708/), gia' in uso in
+    scripts/frozenportfolio_forced_flat_reentry.py.
+    """
+    try:
+        history = load_cached_price_history(VIX_TICKER)
+    except (FileNotFoundError, ValueError):
+        return None, {}
+    history = history.copy()
+    history["Date"] = pd.to_datetime(history["Date"], errors="coerce").dt.normalize()
+    history = history.loc[history["Date"] <= pd.Timestamp(as_of_date).normalize()]
+    if len(history) < VIX_SMA_WINDOW:
+        return None, {}
+    sma21 = history["Close"].rolling(VIX_SMA_WINDOW).mean()
+    vix_last = float(history["Close"].iloc[-1])
+    sma21_last = float(sma21.iloc[-1])
+    if pd.isna(sma21_last):
+        return None, {}
+    calm = vix_last < VIX_ABS_THRESHOLD and vix_last < sma21_last
+    return calm, {"vix_close": vix_last, "vix_sma21": sma21_last}
+
+
+def build_reentry_candidates(state: dict, buy_date: pd.Timestamp) -> list[str]:
+    """Durante REENTRY_WINDOW: ritorna i ticker snapshot candidati al re-entry sulla BD indicata.
+
+    Condizioni (entrambe il primo giorno in cui sono vere), valutate sulla SD —
+    la seduta precedente la cui BD canonica e' la BD indicata — cosi' che il piano
+    sia gia' noto la sera di SD, come per uno screening normale, invece di richiedere
+    il Close della BD stessa (non ancora noto al momento della decisione):
+      - mercato calmo: VIX < soglia assoluta e VIX < propria SMA21
+      - Close del ticker > SMA50
+    L'entry effettiva (a cura di build_reentry_trade_row) applica poi la stessa
+    policy E21 buffer/reclaim dei trade normali, quindi puo' comunque risultare
+    SKIPPED per un singolo ticker anche se qui e' risultato candidato.
     """
     if state.get("reentry_done"):
         return []
@@ -189,13 +230,10 @@ def build_reentry_candidates(state: dict, buy_date: pd.Timestamp, *, strategy_id
         return []
 
     normalized_bd = pd.Timestamp(buy_date).normalize()
+    screen_date = previous_market_session(normalized_bd)
 
-    last_row = _latest_signal_row_before(normalized_bd, strategy_id, variant_id)
-    vol_delta = None
-    if last_row is not None:
-        val = last_row.get("vol_delta_10d")
-        vol_delta = float(val) if pd.notna(val) else None
-    if vol_delta is not None and vol_delta >= VOL_THR_REENTRY:
+    calm, _ = _vix_market_calm(screen_date)
+    if not calm:
         return []
 
     candidates: list[str] = []
@@ -205,7 +243,7 @@ def build_reentry_candidates(state: dict, buy_date: pd.Timestamp, *, strategy_id
         except (FileNotFoundError, ValueError):
             continue
         history["Date"] = pd.to_datetime(history["Date"], errors="coerce").dt.normalize()
-        row = history.loc[history["Date"] <= normalized_bd]
+        row = history.loc[history["Date"] <= screen_date]
         if row.empty:
             continue
         last = row.iloc[-1]
@@ -221,24 +259,20 @@ def build_reentry_candidates(state: dict, buy_date: pd.Timestamp, *, strategy_id
 def describe_reentry_status(
     state: dict,
     buy_date: pd.Timestamp,
-    *,
-    strategy_id: str = DEFAULT_STRATEGY_ID,
-    variant_id: str = DEFAULT_VARIANT_ID,
 ) -> dict:
-    """Quadro dettagliato per la UI: vol_delta corrente e stato SMA50 per ogni ticker snapshot.
+    """Quadro dettagliato per la UI: stato VIX e SMA50 per ogni ticker snapshot.
+
+    Valuta le condizioni sulla SD (seduta precedente la BD indicata), come
+    build_reentry_candidates — vedi li' per il perche'.
 
     A differenza di build_reentry_candidates, non applica il flag reentry_done: mostra
     sempre lo stato corrente di ogni condizione, utile per un pannello di monitoraggio.
     """
     normalized_bd = pd.Timestamp(buy_date).normalize()
+    screen_date = previous_market_session(normalized_bd)
     snapshot = list(dict.fromkeys(state.get("snapshot_tickers") or []))
 
-    last_row = _latest_signal_row_before(normalized_bd, strategy_id, variant_id)
-    vol_delta = None
-    if last_row is not None:
-        val = last_row.get("vol_delta_10d")
-        vol_delta = float(val) if pd.notna(val) else None
-    vol_ok = vol_delta is not None and vol_delta < VOL_THR_REENTRY
+    calm, vix_info = _vix_market_calm(screen_date)
 
     tickers: list[dict] = []
     for ticker in snapshot:
@@ -248,7 +282,7 @@ def describe_reentry_status(
         try:
             history = load_cached_price_history(ticker)
             history["Date"] = pd.to_datetime(history["Date"], errors="coerce").dt.normalize()
-            row = history.loc[history["Date"] <= normalized_bd]
+            row = history.loc[history["Date"] <= screen_date]
             if not row.empty:
                 last = row.iloc[-1]
                 close_val = pd.to_numeric(last.get("Close"), errors="coerce")
@@ -264,8 +298,10 @@ def describe_reentry_status(
         tickers.append({"ticker": ticker, "close": close, "sma50": sma50, "sopra_sma50": above_sma50})
 
     return {
-        "vol_delta_10d": vol_delta,
-        "vol_ok": vol_ok,
-        "vol_threshold": VOL_THR_REENTRY,
+        "screen_date": screen_date.strftime("%Y-%m-%d"),
+        "vix_close": vix_info.get("vix_close"),
+        "vix_sma21": vix_info.get("vix_sma21"),
+        "vix_threshold": VIX_ABS_THRESHOLD,
+        "market_calm": bool(calm),
         "tickers": tickers,
     }

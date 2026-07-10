@@ -200,12 +200,12 @@ Blocco ingressi:
 Re-entry selettiva (durante `reentry_window`, una sola volta):
 
 - si applica solo ai ticker che erano aperti al momento del trigger (snapshot)
-- condizioni, valutate entrambe sull'ultima BD chiusa: `vol_delta_10d < 70%` (mercato ricalmato, soglia piu' bassa di quella di trigger) e Close del ticker sopra la propria SMA50
-- al primo giorno in cui entrambe sono vere, i ticker che passano il filtro SMA50 rientrano con entry al Close della BD e stop di sistema calcolato sulla stessa data, bypassando il second screen e la policy E21 buffer
+- il gate (condizione per aprire il rientro) si valuta sulla SD canonica della BD in lavorazione (`BD-1`), non sulla BD stessa: mercato ricalmato su VIX (`VIX < 20` e `VIX` sotto la propria SMA21, sostituisce il vecchio check su `vol_delta_10d` del portfolio, degenere a posizioni azzerate) e Close del ticker sopra la propria SMA50 su quella SD — cosi' il piano e' gia' noto la sera di SD, come un normale screening, e non richiede il Close della BD stessa (non ancora eseguibile in tempo reale)
+- al primo giorno in cui il gate VIX+SMA50 e' vero, i ticker che lo passano vengono avviati con la stessa policy di ingresso E21 buffer/reclaim dei trade normali (`resolve_entry_decision_for_bd` su quella SD/BD) e stop di sistema calcolato sulla SD: bypassano solo il second screen (il ticker arriva dallo snapshot, non da `second_screen_passed`), non la policy E21 — quindi un ticker puo' comunque risultare `SKIPPED` quel giorno se l'Open/High della BD non conferma l'ingresso
 
 Il segnale `vol_delta_10d` e lo stato corrente dell'overlay sono anche persistiti come colonne (`vol_delta_10d`, `overlay_status`) in `portfolio_state_daily.csv`, cosi' da avere lo storico visibile senza dover ricalcolare nulla.
 
-Visualizzazione in app: badge di stato nel tab `Overview`, accanto alla metrica del Flat-Out Signal.
+Visualizzazione in app: badge di stato nel tab `Overview`, accanto alla metrica del Flat-Out Signal. Nel tab `Azioni Oggi`, la sezione re-entry compare gia' la sera prima del cambio di stato ufficiale (quando la prossima BD supererebbe `flat_end_date`), in anteprima con gli stessi dati SD gia' noti, separata dalla sezione dei candidati normali E21 (mostrati comunque, ma marcati come bloccati dall'overlay).
 
 ## Refactor consigliato
 

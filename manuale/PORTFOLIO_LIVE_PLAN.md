@@ -117,7 +117,7 @@ Formula:
 Componenti:
 
 - slope: `ema21_slope_pct_5 > 0.45` sulla `SD` -> `+0.25`
-- momentum: portfolio momentum inv5d top half, lag 2 sedute -> `+0.25`
+- momentum: portfolio momentum inv5d top half, letto sulla SD canonica della BD (BD-1) -> `+0.25`
 - breadth p20: `above_sma20_pct < above_sma20_pct_p20` sulla `SD` -> `+0.25`
 - breadth p10: `above_sma20_pct < above_sma20_pct_p10` sulla `SD` -> `+0.50` totale
 - ETF recommended -> `* 1.25`
@@ -176,7 +176,9 @@ Momentum:
 
 - legge `portfolio_state_daily.csv`
 - scrive `output/portfolio_live/full/MLL_PB/base/market/momentum_inv5d_signal.csv`
-- per una `BD` usa il segnale gia' disponibile con reference date a 2 sedute precedenti
+- ogni riga del segnale, etichettata con una data `bd`, rappresenta la somma di `mtm_r_day` sui 5 giorni che finiscono alla seduta precedente (`bd-1`)
+- per una `BD` si usa la riga del segnale alla sua SD canonica (`BD-1`): risultato, la finestra sorgente effettiva per una `BD` e' `[BD-6 .. BD-2]`
+- il file include anche `prev_momentum_5d_median_threshold`: la mediana della serie storica espandente usata per classificare quel giorno (coerente al 100% con `prev_momentum_5d_top_half`, non ricalcolata separatamente dai consumer)
 - dopo il build portfolio della `BD`, aggiorna il segnale per i giorni successivi
 
 ETF context:
@@ -222,7 +224,7 @@ Logica (adattata dal workspace `MLL1_E21PB_FROZEN`, causale per costruzione: il 
 
 - trigger (stesse soglie del Flat-Out Signal: `vol_delta_10d > 80%`, posizioni >= 20) -> chiusura forzata di tutte le posizioni vive al Close della BD di azione, `close_reason = FORCED_FLAT`
 - 20 sedute di `active_flat`: nessun nuovo ingresso, i candidati del second screen vengono registrati come `SKIPPED` per audit
-- fino a 40 sedute totali dal trigger (`reentry_window`): re-entry selettiva una tantum sui soli ticker aperti al momento del trigger, quando `vol_delta_10d < 70%` e Close sopra SMA50; entry al Close, stop di sistema calcolato sulla stessa BD, bypassando second screen e policy E21 buffer
+- fino a 40 sedute totali dal trigger (`reentry_window`): re-entry selettiva una tantum sui soli ticker aperti al momento del trigger, quando il mercato e' ricalmato su VIX (`VIX < 20` e sotto la propria SMA21) e Close sopra SMA50 — entrambi valutati sulla SD canonica della BD (`BD-1`); l'ingresso vero e proprio applica poi la stessa policy E21 buffer/reclaim dei trade normali (entry all'Open o reclaim, stop di sistema calcolato sulla SD), bypassando solo il second screen, non la policy E21
 - lo screening e l'ETF context restano sempre attivi: l'overlay blocca solo la creazione di nuovi trade in step 2, mai lo step 1
 
 Lo stato e' persistito in `output/portfolio_live/full/MLL_PB/base/risk_overlay/flat_overlay_state.json` e riflesso nelle colonne `vol_delta_10d`/`overlay_status` di `portfolio_state_daily.csv`.

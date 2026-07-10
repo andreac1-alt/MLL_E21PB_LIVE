@@ -269,41 +269,59 @@ def force_close_row(row: pd.Series, buy_date: pd.Timestamp, *, reason: str = "FO
     return result
 
 
-def build_reentry_trade_row(ticker: str, buy_date: pd.Timestamp) -> dict[str, object]:
-    """Nuovo trade di re-entry post forced-flat: entry al Close della BD, stop di sistema sulla stessa data.
+def build_reentry_trade_row(ticker: str, screen_date: pd.Timestamp, buy_date: pd.Timestamp) -> dict[str, object]:
+    """Nuovo trade di re-entry post forced-flat.
 
-    Bypassa la policy E21 buffer e il second screen: la BD stessa funge da riferimento
-    per lo stop di sistema (swing low / EMA21-ATR14), coerente con la logica FROZEN.
+    Bypassa il second screen (il ticker arriva dallo snapshot pre-forced-flat, filtrato
+    per VIX/SMA50 in build_reentry_candidates sulla SD), ma applica la stessa policy di
+    ingresso E21 buffer/reclaim dei trade normali (resolve_entry_decision_for_bd) e lo
+    stesso stop di sistema calcolato sulla SD, cosi' che il piano di ingresso sia gia'
+    noto la sera di SD — non solo alla chiusura della BD stessa, che non sarebbe
+    eseguibile in tempo reale.
     """
     ticker = str(ticker).strip().upper()
+    normalized_sd = pd.Timestamp(screen_date).normalize()
     normalized_bd = pd.Timestamp(buy_date).normalize()
     trade_id = f"{ticker}_{normalized_bd.strftime('%Y%m%d')}_REENTRY"
     history = load_cached_price_history(ticker)
-    bd_row = history_row_for_date(history, normalized_bd)
-    entry_price = float(pd.to_numeric(bd_row["Close"], errors="coerce"))
-    initial_stop = resolve_system_stop_loss(history, normalized_bd)
+    decision = resolve_entry_decision_for_bd(history, normalized_sd, normalized_bd)
     base = {
         "trade_id": trade_id,
         "ticker": ticker,
-        "screen_date": normalized_bd,
+        "screen_date": normalized_sd,
         "buy_date": normalized_bd,
-        "trade_status": "OPEN",
-        "entry_date": normalized_bd,
-        "entry_price": entry_price,
-        "entry_mode": "forced_flat_reentry",
+        "trade_status": "SKIPPED",
+        "entry_date": pd.NaT,
+        "entry_price": pd.NA,
+        "entry_mode": "",
         "stop_loss_mode": "system",
-        "initial_stop_loss": initial_stop,
-        "current_stop_loss": initial_stop,
+        "initial_stop_loss": pd.NA,
+        "current_stop_loss": pd.NA,
         "target_close_price": pd.NA,
         "first_take_profit_done": False,
         "first_take_profit_date": pd.NaT,
         "second_exit_done": False,
         "second_exit_date": pd.NaT,
-        "skip_reason": "",
+        "skip_reason": decision.reason,
         "close_reason": "",
         "bars_seen_until": normalized_bd,
         "last_update_date": normalized_bd,
     }
+    if not decision.triggered:
+        return base
+
+    initial_stop = resolve_system_stop_loss(history, normalized_sd)
+    base.update(
+        {
+            "trade_status": "OPEN",
+            "entry_date": decision.entry_date,
+            "entry_price": decision.entry_price,
+            "entry_mode": decision.entry_mode,
+            "initial_stop_loss": initial_stop,
+            "current_stop_loss": initial_stop,
+            "skip_reason": "",
+        }
+    )
     return update_live_trade_row(pd.Series(base), normalized_bd)
 
 

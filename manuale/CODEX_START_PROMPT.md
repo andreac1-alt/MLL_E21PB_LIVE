@@ -84,7 +84,7 @@ App:
   - riepilogo operativo del giorno, guidato dallo stato del Forced-Flat Overlay
   - inactive: candidati da comprare oggi all'apertura dall'ultimo second_screen_passed
   - active_flat: standby, nessun ingresso, mostra ticker chiusi al trigger e date della finestra
-  - reentry_window: checklist condizioni (vol_delta_10d < 70%, Close > SMA50) per ogni ticker snapshot
+  - reentry_window: checklist condizioni (VIX < 20 e sotto propria SMA21, Close > SMA50) per ogni ticker snapshot
 - Trade Console:
   - usa semantica live SD -> BD
   - mostra sezioni Dati, Mercato, Moltiplicatori, ETF Filter ed Entry
@@ -171,7 +171,7 @@ Flat-Out Signal:
 Forced-Flat Overlay:
 - modulo: core/risk/forced_flat_overlay.py, integrato in 2_run_trade_state_day.py
 - stato persistito: output/portfolio_live/full/MLL_PB/base/risk_overlay/flat_overlay_state.json
-- stati: inactive -> active_flat (20 sedute, chiusura forzata di tutte le posizioni al Close + close_reason FORCED_FLAT + nessun nuovo ingresso) -> reentry_window (fino a 40 sedute totali dal trigger, re-entry selettiva una tantum sui ticker snapshot quando vol_delta_10d < 70% e Close > SMA50, entry al Close/stop di sistema, bypassa second screen) -> torna inactive
+- stati: inactive -> active_flat (20 sedute, chiusura forzata di tutte le posizioni al Close + close_reason FORCED_FLAT + nessun nuovo ingresso) -> reentry_window (fino a 40 sedute totali dal trigger, re-entry selettiva una tantum sui ticker snapshot quando VIX < 20 e sotto la propria SMA21 e Close > SMA50 sulla SD canonica della BD (BD-1); ingresso con la stessa policy E21 buffer/reclaim dei trade normali, stop di sistema sulla SD, bypassa solo il second screen) -> torna inactive
 - causale: il trigger di ogni BD si valuta sempre sull'ultima BD gia' chiusa, mai sulla BD corrente
 - durante active_flat/reentry_window lo screening (step 1) e l'ETF context restano sempre attivi; solo la creazione di nuovi trade in step 2 e' bloccata (i candidati soppressi vengono comunque salvati come SKIPPED per audit)
 - vol_delta_10d e overlay_status sono persistiti anche come colonne di portfolio_state_daily.csv

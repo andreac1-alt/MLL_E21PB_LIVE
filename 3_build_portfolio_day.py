@@ -193,13 +193,6 @@ def unrealized_r_from_cash_pnl(row: pd.Series, close_price: float, shares_open: 
     return cash_pnl / risk_amount
 
 
-def previous_market_session_n(buy_date: pd.Timestamp, sessions_back: int) -> pd.Timestamp:
-    current = pd.Timestamp(buy_date).normalize()
-    for _ in range(sessions_back):
-        current = previous_market_session(current)
-    return current
-
-
 def load_momentum_multiplier_by_bd(
     *,
     buy_date: pd.Timestamp,
@@ -207,7 +200,10 @@ def load_momentum_multiplier_by_bd(
     variant_id: str,
     layer: str,
 ) -> tuple[float, dict[str, object]]:
-    reference_date = previous_market_session_n(buy_date, 2)
+    # SD canonica di questa BD: la riga del segnale a quella data rappresenta gia'
+    # una finestra di 5 giorni che finisce 2 sedute prima (vedi momentum_signal.py),
+    # quindi qui basta un solo passo indietro, non due.
+    reference_date = previous_market_session(buy_date)
     signal_df = load_momentum_signal(strategy_id, variant_id, layer=layer)
     if signal_df.empty:
         return 0.0, {
@@ -524,8 +520,11 @@ def build_positions_for_bd(
         r_multiplier = float(r_multiplier_by_trade.get(str(row["trade_id"]), 1.0))
         quantity = initial_shares(row, risk_amount, r_multiplier)
         shares_open = shares_open_for_status(row, risk_amount, r_multiplier)
-        close_price = price_close_for_date(str(row["ticker"]), buy_date)
-        unrealized_r = unrealized_r_from_cash_pnl(row, close_price, shares_open, risk_amount)
+        if status == "CLOSED":
+            unrealized_r = 0.0
+        else:
+            close_price = price_close_for_date(str(row["ticker"]), buy_date)
+            unrealized_r = unrealized_r_from_cash_pnl(row, close_price, shares_open, risk_amount)
 
         previous_status = ""
         if not previous_lookup.empty and row["trade_id"] in previous_lookup.index:

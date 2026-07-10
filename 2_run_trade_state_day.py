@@ -21,6 +21,7 @@ from core.trade_state import (
     force_close_row,
     load_previous_trade_state,
     load_second_screen_passed,
+    previous_market_session,
     save_trade_state,
     update_live_trade_row,
 )
@@ -144,11 +145,12 @@ def build_trade_state_for_buy_date(
     if overlay_status == OVERLAY_STATUS_REENTRY:
         reentry_tickers = build_reentry_candidates(overlay_state, normalized_bd)
         if reentry_tickers:
+            reentry_screen_date = previous_market_session(normalized_bd)
             for ticker in reentry_tickers:
                 reentry_id = f"{ticker}_{normalized_bd.strftime('%Y%m%d')}_REENTRY"
                 if reentry_id in existing_ids:
                     continue
-                new_rows.append(build_reentry_trade_row(ticker, normalized_bd))
+                new_rows.append(build_reentry_trade_row(ticker, reentry_screen_date, normalized_bd))
             mark_reentry_done(normalized_bd)
 
     if not carried_rows and not new_rows:
