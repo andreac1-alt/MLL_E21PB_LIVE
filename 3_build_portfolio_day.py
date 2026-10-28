@@ -5,6 +5,13 @@ from pathlib import Path
 
 import pandas as pd
 
+from core.portfolio.costs import (
+    actions_missing_price,
+    add_position_costs,
+    add_state_costs,
+    apply_action_costs,
+)
+from core.portfolio.drawdown import drawdown_from_peak
 from core.portfolio.ids import build_portfolio_id, build_position_id
 from core.portfolio.etf_context import ensure_etf_context_for_sd
 from core.portfolio.paths import get_portfolio_full_dir, get_portfolio_yearly_dir
@@ -609,6 +616,7 @@ def append_action(
     realized_r_delta: float,
     realized_r_cum_position: float,
     note: str,
+    price: float,
 ) -> int:
     rows.append(
         {
@@ -626,6 +634,7 @@ def append_action(
             "realized_r_delta": round(realized_r_delta, 4),
             "realized_r_cum_position": round(realized_r_cum_position, 4),
             "note": note,
+            "price": round(float(price), 4),
         }
     )
     return action_seq + 1
@@ -704,6 +713,7 @@ def build_actions_for_bd(
                 realized_r_delta=0.0,
                 realized_r_cum_position=realized_cum,
                 note=str(row["entry_mode"]),
+                price=float(row["entry_price"]),
             )
             previous_shares_open = quantity
 
@@ -742,6 +752,7 @@ def build_actions_for_bd(
             realized_r_delta=realized_delta,
             realized_r_cum_position=realized_cum,
             note=note,
+            price=sell_price,
         )
 
     return pd.DataFrame(action_rows, columns=PORTFOLIO_ACTIONS_DAILY_COLUMNS)
@@ -847,7 +858,7 @@ def build_state_for_bd(
 
     previous_realized_cum = 0.0
     previous_equity = 0.0
-    previous_drawdown = 0.0
+    previous_peak = 0.0
     if not previous_state.empty:
         prev = previous_state.copy()
         prev["date"] = pd.to_datetime(prev["date"], errors="coerce").dt.normalize()
@@ -855,13 +866,13 @@ def build_state_for_bd(
         latest = prev.iloc[-1]
         previous_realized_cum = float(pd.to_numeric(latest.get("realized_r_cum"), errors="coerce") or 0.0)
         previous_equity = float(pd.to_numeric(latest.get("equity_mtm_r"), errors="coerce") or 0.0)
-        previous_drawdown = float(pd.to_numeric(latest.get("drawdown_mtm_r"), errors="coerce") or 0.0)
+        previous_peak = max(0.0, float(pd.to_numeric(prev["equity_mtm_r"], errors="coerce").max()))
 
     open_positions = positions_bd.loc[positions_bd["is_open"].astype(bool)].copy() if not positions_bd.empty else positions_bd
     unrealized_r = pd.to_numeric(open_positions.get("unrealized_r", pd.Series(dtype=float)), errors="coerce").fillna(0.0).sum()
     realized_r_cum = previous_realized_cum + realized_r_day
     equity_mtm_r = realized_r_cum + unrealized_r
-    drawdown_mtm_r = min(previous_drawdown, equity_mtm_r - max(previous_equity, equity_mtm_r))
+    drawdown_mtm_r = equity_mtm_r - max(previous_peak, equity_mtm_r)
     open_tickers = ",".join(sorted(open_positions["ticker"].astype(str).str.upper().unique())) if not open_positions.empty else ""
 
     today_row = pd.DataFrame(
@@ -1031,6 +1042,14 @@ def build_portfolio_day(
         actions_existing=actions_existing,
     )
     actions_all = replace_day_rows(actions_existing, actions_bd, "action_date", buy_date).reindex(columns=PORTFOLIO_ACTIONS_DAILY_COLUMNS)
+    actions_all = apply_action_costs(actions_all, risk_amount)
+    missing_price = actions_missing_price(actions_all)
+    if missing_price:
+        print(
+            f"ATTENZIONE: {missing_price} azioni storiche senza price, costi non calcolati. "
+            "Lancia scripts/recompute_costs.py --write.",
+            flush=True,
+        )
     positions_bd = build_positions_for_bd(
         current_df,
         previous_df,
@@ -1043,6 +1062,7 @@ def build_portfolio_day(
     )
 
     positions_all = replace_day_rows(positions_existing, positions_bd, "date", buy_date).reindex(columns=PORTFOLIO_POSITIONS_DAILY_COLUMNS)
+    positions_all = add_position_costs(positions_all, actions_all)
     state_prior = state_existing.copy()
     if not state_prior.empty:
         state_prior["date"] = pd.to_datetime(state_prior["date"], errors="coerce").dt.normalize()
@@ -1056,6 +1076,8 @@ def build_portfolio_day(
         variant_id=variant_id,
     )
     state_all = replace_day_rows(state_existing, state_bd, "date", buy_date).reindex(columns=PORTFOLIO_STATE_DAILY_COLUMNS)
+    state_all["drawdown_mtm_r"] = drawdown_from_peak(state_all, "equity_mtm_r")
+    state_all = add_state_costs(state_all, actions_all)
     output_paths = save_outputs(
         positions_all=positions_all,
         actions_all=actions_all,

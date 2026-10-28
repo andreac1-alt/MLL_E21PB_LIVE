@@ -1,6 +1,6 @@
 # Prompt Standard Per Nuova Chat Codex
 
-Ultimo aggiornamento: 2026-07-15
+Ultimo aggiornamento: 2026-10-28
 
 Usa questo prompt quando inizi una nuova chat Codex nel workspace:
 
@@ -129,10 +129,11 @@ Regole chiave:
 - PARTIAL_2 puo' avvenire dopo PARTIAL_1 quando Close < EMA21; prezzo di vendita = close
 - dopo l'acquisto il P&L in R e' cash P&L / risk_amount, non una misura ex ante basata direttamente su r_multiplier_final
 
-TODO noto (non ancora implementato):
-- realized_r/unrealized_r/realized_r_cum in 3_build_portfolio_day.py sono P&L lordo: mancano commissioni di transazione e costo di cambio valuta USD/EUR
-- riferimento corretto per la formula costi: modulo legacy core/analysis/trade_lifecycle.py (ORDER_COST = 1.0, FX_COST_PCT = 0.005), non collegato alla pipeline live attuale ma con la formula giusta da riusare
-- dettaglio in manuale/PORTFOLIO_LIVE_PLAN.md, sezione "TODO - Costi Di Transazione E Cambio Valuta"
+Costi di transazione:
+- le colonne R lorde restano invariate (alimentano Flat-Out, overlay e momentum); i costi stanno in colonne affiancate *_net, costs_r, cost_r
+- parametri broker in config/broker_costs.py (profili con valid_from, attuale saxo_2026: 1 USD/ordine + 0.25% cambio in acquisto e vendita), calcolo in core/portfolio/costs.py
+- step 3 ricalcola i costi a ogni BD; scripts/recompute_costs.py --write riallinea lo storico dopo una modifica della config
+- dettaglio in manuale/PORTFOLIO_LIVE_PLAN.md, sezione "Costi Di Transazione E Cambio Valuta"
 
 File nuovi gia creati:
 - 1_run_day.py

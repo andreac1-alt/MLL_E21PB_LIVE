@@ -17,6 +17,8 @@ PORTFOLIO_POSITIONS_DAILY_COLUMNS = [
     "realized_r_partial",
     "unrealized_r",
     "total_mtm_r",
+    "costs_r",
+    "total_mtm_r_net",
     "is_open",
     "position_status",
     "opened_today",
@@ -41,6 +43,12 @@ PORTFOLIO_ACTIONS_DAILY_COLUMNS = [
     "realized_r_delta",
     "realized_r_cum_position",
     "note",
+    "price",
+    "trade_value",
+    "cost_cash",
+    "cost_r",
+    "cost_r_cum_position",
+    "cost_profile",
 ]
 
 
@@ -64,4 +72,8 @@ PORTFOLIO_STATE_DAILY_COLUMNS = [
     "open_tickers",
     "vol_delta_10d",
     "overlay_status",
+    "costs_r_cum",
+    "realized_r_cum_net",
+    "equity_mtm_r_net",
+    "drawdown_mtm_r_net",
 ]

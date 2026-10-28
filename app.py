@@ -101,6 +101,50 @@ def get_semaphore_style(color: str) -> tuple[str, str, str]:
     return palette.get(normalized, ("rgba(148, 163, 184, 0.16)", "rgba(148, 163, 184, 0.38)", "#475569"))
 
 
+def net_or_gross(row: pd.Series, net_col: str, gross_col: str) -> float:
+    """Valore netto costi se lo state ce l'ha, altrimenti il lordo (file non ancora ricalcolati)."""
+    net = pd.to_numeric(row.get(net_col), errors="coerce")
+    if pd.notna(net):
+        return float(net)
+    return float(pd.to_numeric(row.get(gross_col), errors="coerce"))
+
+
+# Colonne lorde dello state: restano nei CSV (pilotano Flat-Out, overlay e momentum) ma l'app espone solo il netto.
+GROSS_STATE_COLUMNS = ["equity_mtm_r", "realized_r_cum", "mtm_r_day", "drawdown_mtm_r"]
+
+
+def hide_gross_state_columns(df: pd.DataFrame) -> pd.DataFrame:
+    if "equity_mtm_r_net" not in df.columns or pd.to_numeric(df["equity_mtm_r_net"], errors="coerce").isna().all():
+        return df
+    return df.drop(columns=[c for c in GROSS_STATE_COLUMNS if c in df.columns])
+
+
+def add_net_action_columns(df: pd.DataFrame) -> pd.DataFrame:
+    """realized R per azione al netto dei costi; senza colonne costi resta il lordo."""
+    result = df.copy()
+    realized = pd.to_numeric(result.get("realized_r_delta"), errors="coerce")
+    realized_cum = pd.to_numeric(result.get("realized_r_cum_position"), errors="coerce")
+    cost = pd.to_numeric(result["cost_r"], errors="coerce").fillna(0.0) if "cost_r" in result.columns else 0.0
+    cost_cum = (
+        pd.to_numeric(result["cost_r_cum_position"], errors="coerce").fillna(0.0)
+        if "cost_r_cum_position" in result.columns
+        else 0.0
+    )
+    result["realized_r_net_delta"] = (realized - cost).round(4)
+    result["realized_r_net_cum_position"] = (realized_cum - cost_cum).round(4)
+    return result
+
+
+def costs_usd_by_position(actions: pd.DataFrame, as_of: pd.Timestamp | None = None) -> pd.Series:
+    """Costi in $ per position_id (somma cost_cash delle azioni, opzionalmente fino a as_of)."""
+    if actions.empty or "cost_cash" not in actions.columns:
+        return pd.Series(dtype=float)
+    scoped = actions
+    if as_of is not None:
+        scoped = actions.loc[pd.to_datetime(actions["action_date"], errors="coerce").dt.normalize() <= as_of]
+    return pd.to_numeric(scoped["cost_cash"], errors="coerce").fillna(0.0).groupby(scoped["position_id"].astype(str)).sum().round(2)
+
+
 def to_date_series(series: pd.Series) -> pd.Series:
     return pd.to_datetime(series, errors="coerce").dt.normalize()
 
@@ -1083,11 +1127,35 @@ def render_portfolio_tab(state: pd.DataFrame, positions: pd.DataFrame, actions: 
     latest_state = state.loc[to_date_series(state["date"]).eq(latest_bd)].tail(1).iloc[0]
 
     col1, col2, col3, col4, col5 = st.columns(5)
-    col1.metric("Equity MTM R", latest_state.get("equity_mtm_r", "n/a"))
-    col2.metric("Realized R", latest_state.get("realized_r_cum", "n/a"))
+    col1.metric("Equity MTM R netto", f"{net_or_gross(latest_state, 'equity_mtm_r_net', 'equity_mtm_r'):.2f}")
+    col2.metric("Realized R netto", f"{net_or_gross(latest_state, 'realized_r_cum_net', 'realized_r_cum'):.2f}")
     col3.metric("Unrealized R", latest_state.get("unrealized_r", "n/a"))
     col4.metric("Open positions", latest_state.get("open_positions_count", "n/a"))
-    col5.metric("Drawdown MTM R", latest_state.get("drawdown_mtm_r", "n/a"))
+    col5.metric("Drawdown MTM R netto", f"{net_or_gross(latest_state, 'drawdown_mtm_r_net', 'drawdown_mtm_r'):.2f}")
+    costs_cum = pd.to_numeric(latest_state.get("costs_r_cum"), errors="coerce")
+    if pd.notna(costs_cum) and not actions.empty and "cost_cash" in actions.columns:
+        action_dates = to_date_series(actions["action_date"])
+        cost_cash = pd.to_numeric(actions["cost_cash"], errors="coerce").fillna(0.0)
+        cost_r = pd.to_numeric(actions["cost_r"], errors="coerce").fillna(0.0)
+        in_scope = action_dates <= latest_bd
+        today = action_dates.eq(latest_bd)
+        year = action_dates.dt.year.eq(latest_bd.year) & in_scope
+        orders = int(in_scope.sum())
+        cost_col1, cost_col2, cost_col3, cost_col4 = st.columns(4)
+        cost_col1.metric("Costi cumulati", f"{costs_cum:.2f} R", f"{cost_cash[in_scope].sum():,.2f} $", delta_color="off")
+        cost_col2.metric(
+            f"Costi {latest_bd.year}", f"{cost_r[year].sum():.2f} R", f"{cost_cash[year].sum():,.2f} $", delta_color="off"
+        )
+        cost_col3.metric("Costi ultima BD", f"{cost_r[today].sum():.2f} R", f"{cost_cash[today].sum():,.2f} $", delta_color="off")
+        cost_col4.metric(
+            "Costo medio per ordine",
+            f"{cost_r[in_scope].sum() / orders:.3f} R" if orders else "n/a",
+            f"{cost_cash[in_scope].sum() / orders:.2f} $ su {orders} ordini" if orders else None,
+            delta_color="off",
+            help="commissione + cambio valuta da config/broker_costs.py",
+        )
+    else:
+        st.caption("Costi non ancora calcolati: valori lordi. Lancia scripts/recompute_costs.py --write.")
 
     sig_df = compute_flat_out_signal(state)
     sig_df["date"] = pd.to_datetime(sig_df["date"])
@@ -1099,13 +1167,13 @@ def render_portfolio_tab(state: pd.DataFrame, positions: pd.DataFrame, actions: 
     state_sorted = state_sorted.sort_values("_date").reset_index(drop=True)
     prev_state = state_sorted.iloc[-2] if len(state_sorted) >= 2 else None
 
-    equity_now = pd.to_numeric(latest_state.get("equity_mtm_r"), errors="coerce")
-    realized_now = pd.to_numeric(latest_state.get("realized_r_cum"), errors="coerce")
+    equity_now = net_or_gross(latest_state, "equity_mtm_r_net", "equity_mtm_r")
+    realized_now = net_or_gross(latest_state, "realized_r_cum_net", "realized_r_cum")
     unrealized_now = pd.to_numeric(latest_state.get("unrealized_r"), errors="coerce")
     equity_prev = realized_prev = unrealized_prev = float("nan")
     if prev_state is not None:
-        equity_prev = pd.to_numeric(prev_state.get("equity_mtm_r"), errors="coerce")
-        realized_prev = pd.to_numeric(prev_state.get("realized_r_cum"), errors="coerce")
+        equity_prev = net_or_gross(prev_state, "equity_mtm_r_net", "equity_mtm_r")
+        realized_prev = net_or_gross(prev_state, "realized_r_cum_net", "realized_r_cum")
         unrealized_prev = pd.to_numeric(prev_state.get("unrealized_r"), errors="coerce")
     mtm_delta_abs = equity_now - equity_prev
     mtm_delta_pct = (
@@ -1130,7 +1198,8 @@ def render_portfolio_tab(state: pd.DataFrame, positions: pd.DataFrame, actions: 
     if not positions.empty and latest_bd is not None:
         pos_bd = positions.loc[to_date_series(positions["date"]).eq(latest_bd)].copy()
         closed_today_rows = pos_bd.loc[pos_bd["closed_today"].astype(str).str.lower().isin(["true", "1"])]
-        closed_r = pd.to_numeric(closed_today_rows["total_mtm_r"], errors="coerce").fillna(0.0)
+        closed_r_col = "total_mtm_r_net" if "total_mtm_r_net" in closed_today_rows.columns else "total_mtm_r"
+        closed_r = pd.to_numeric(closed_today_rows[closed_r_col], errors="coerce").fillna(0.0)
         closures_total = int(len(closed_r))
         closures_profit = int((closed_r > be_r_eps).sum())
         closures_loss = int((closed_r < -be_r_eps).sum())
@@ -1138,13 +1207,14 @@ def render_portfolio_tab(state: pd.DataFrame, positions: pd.DataFrame, actions: 
 
         if prev_state is not None:
             prev_bd = state_sorted["_date"].iloc[-2]
+            mover_col = "total_mtm_r_net" if "total_mtm_r_net" in positions.columns else "total_mtm_r"
             pos_prev_bd = positions.loc[
-                to_date_series(positions["date"]).eq(prev_bd), ["position_id", "total_mtm_r"]
+                to_date_series(positions["date"]).eq(prev_bd), ["position_id", mover_col]
             ]
             movers = pos_bd.merge(pos_prev_bd, on="position_id", how="left", suffixes=("", "_prev"))
             movers["r_day"] = (
-                pd.to_numeric(movers["total_mtm_r"], errors="coerce")
-                - pd.to_numeric(movers["total_mtm_r_prev"], errors="coerce").fillna(0.0)
+                pd.to_numeric(movers[mover_col], errors="coerce")
+                - pd.to_numeric(movers[f"{mover_col}_prev"], errors="coerce").fillna(0.0)
             )
             movers = movers.loc[movers["r_day"].abs() > 1e-9]
             if not movers.empty:
@@ -1158,7 +1228,7 @@ def render_portfolio_tab(state: pd.DataFrame, positions: pd.DataFrame, actions: 
         "Δ MTM R giorno",
         f"{mtm_delta_abs:+.2f} R" if pd.notna(mtm_delta_abs) else "n/a",
         f"{mtm_delta_pct:+.2f}%" if pd.notna(mtm_delta_pct) else None,
-        help="variazione di equity_mtm_r rispetto alla BD precedente, assoluta e in percentuale",
+        help="variazione di equity_mtm_r_net (netto costi) rispetto alla BD precedente, assoluta e in percentuale",
     )
     day_col2.metric(
         "Realized R giorno",
@@ -1200,7 +1270,7 @@ def render_portfolio_tab(state: pd.DataFrame, positions: pd.DataFrame, actions: 
     flow_col5.metric("Worst mover", worst_mover_label, help="posizione con la variazione R giornaliera peggiore")
 
     st.markdown("Ultimo state")
-    st.dataframe(state.tail(12), width="stretch", hide_index=True)
+    st.dataframe(hide_gross_state_columns(state.tail(12)), width="stretch", hide_index=True)
 
     st.markdown("**Flat-Out Signal — vol_delta_10d**")
     sig_df["ewma_vol_10d_ago"] = sig_df["ewma_vol"].shift(LOOKBACK_DAYS)
@@ -1335,15 +1405,17 @@ def render_portfolio_tab(state: pd.DataFrame, positions: pd.DataFrame, actions: 
         open_positions = latest_positions.loc[latest_positions["is_open"].astype(str).str.lower().isin(["true", "1"])].copy()
         st.markdown("Posizioni aperte ultima BD")
         open_positions = add_distance_from_sl(open_positions, state, latest_bd)
+        open_positions["costs_usd"] = open_positions["position_id"].astype(str).map(costs_usd_by_position(actions, latest_bd))
         cols = [
             "ticker",
             "bd" if "bd" in open_positions.columns else "entry_date",
             "r_multiplier",
             "shares_initial",
             "shares_open",
-            "realized_r_partial",
             "unrealized_r",
-            "total_mtm_r",
+            "costs_r",
+            "costs_usd",
+            "total_mtm_r_net",
             "distance_from_sl",
             "position_status",
         ]
@@ -1353,6 +1425,9 @@ def render_portfolio_tab(state: pd.DataFrame, positions: pd.DataFrame, actions: 
             hide_index=True,
             column_config={
                 "distance_from_sl": st.column_config.NumberColumn("Distance from SL ($)", format="%.2f"),
+                "costs_r": st.column_config.NumberColumn("Costi R", format="%.3f"),
+                "costs_usd": st.column_config.NumberColumn("Costi $", format="%.2f"),
+                "total_mtm_r_net": st.column_config.NumberColumn("Total MTM R netto", format="%.2f"),
             },
         )
 
@@ -1366,6 +1441,8 @@ def render_portfolio_tab(state: pd.DataFrame, positions: pd.DataFrame, actions: 
             "ticker",
             "bd",
             "realized_r_total",
+            "costs_r",
+            "costs_usd",
             "outcome",
             "close_reason",
             "holding_days",
@@ -1386,14 +1463,16 @@ def render_portfolio_tab(state: pd.DataFrame, positions: pd.DataFrame, actions: 
             column_config={
                 "close_date": st.column_config.DateColumn("Data chiusura"),
                 "bd": st.column_config.DateColumn("BD entry"),
-                "realized_r_total": st.column_config.NumberColumn("Realized R", format="%.2f"),
+                "realized_r_total": st.column_config.NumberColumn("Realized R netto", format="%.2f"),
+                "costs_r": st.column_config.NumberColumn("Costi R", format="%.3f"),
+                "costs_usd": st.column_config.NumberColumn("Costi $", format="%.2f"),
                 "holding_days": st.column_config.NumberColumn("Giorni in posizione"),
                 "r_multiplier": st.column_config.NumberColumn("R multiplier", format="%.2f"),
             },
         )
 
     if not actions.empty and latest_bd is not None:
-        latest_actions = actions.loc[to_date_series(actions["action_date"]).eq(latest_bd)].copy()
+        latest_actions = add_net_action_columns(actions.loc[to_date_series(actions["action_date"]).eq(latest_bd)])
         st.markdown(f"Azioni su BD {latest_bd.strftime('%Y-%m-%d')}")
         if latest_actions.empty:
             st.info("Nessuna action registrata per l'ultima BD.")
@@ -1404,8 +1483,11 @@ def render_portfolio_tab(state: pd.DataFrame, positions: pd.DataFrame, actions: 
                 "action_type",
                 "shares_delta",
                 "shares_open_after",
-                "realized_r_delta",
-                "realized_r_cum_position",
+                "price",
+                "realized_r_net_delta",
+                "realized_r_net_cum_position",
+                "cost_cash",
+                "cost_r",
                 "note",
             ]
             st.dataframe(latest_actions[[c for c in cols if c in latest_actions.columns]], width="stretch", hide_index=True)
@@ -1414,11 +1496,11 @@ def render_portfolio_tab(state: pd.DataFrame, positions: pd.DataFrame, actions: 
 
 
 def render_equity_positions_chart(state: pd.DataFrame) -> None:
-    st.markdown("**Equity MTM R e posizioni aperte**")
+    st.markdown("**Equity MTM R netta e posizioni aperte**")
 
     chart_df = state.copy()
     chart_df["date"] = to_date_series(chart_df["date"])
-    chart_df["equity_mtm_r"] = pd.to_numeric(chart_df.get("equity_mtm_r"), errors="coerce")
+    chart_df["equity_mtm_r"] = chart_df.apply(lambda row: net_or_gross(row, "equity_mtm_r_net", "equity_mtm_r"), axis=1)
     chart_df["open_positions_count"] = pd.to_numeric(chart_df.get("open_positions_count"), errors="coerce")
     chart_df = chart_df.dropna(subset=["date"]).sort_values("date")
     chart_df = chart_df[chart_df["equity_mtm_r"].notna() | chart_df["open_positions_count"].notna()]
@@ -1444,8 +1526,8 @@ def render_equity_positions_chart(state: pd.DataFrame) -> None:
         y=chart_df["equity_mtm_r"],
         mode="lines",
         line=dict(color="#4C9BE8", width=2),
-        hovertemplate="%{x|%Y-%m-%d}<br>equity MTM: %{y:.2f} R<extra></extra>",
-        name="Equity MTM R",
+        hovertemplate="%{x|%Y-%m-%d}<br>equity MTM netta: %{y:.2f} R<extra></extra>",
+        name="Equity MTM R netta",
         yaxis="y",
     ))
     fig.add_trace(go.Scatter(
@@ -1477,7 +1559,7 @@ def render_equity_positions_chart(state: pd.DataFrame) -> None:
     )
     st.plotly_chart(fig, use_container_width=True)
     st.caption(
-        "Equity mark-to-market in R con la sua SMA10 (asse sinistro) e numero di posizioni aperte "
+        "Equity mark-to-market in R al netto dei costi con la sua SMA10 (asse sinistro) e numero di posizioni aperte "
         "a fine BD (linea grigia, asse destro), da `portfolio_state_daily.csv`."
     )
 
@@ -1490,7 +1572,7 @@ def render_operations_tab(actions: pd.DataFrame) -> None:
         st.warning("Nessun portfolio_actions_daily.csv disponibile.")
         return
 
-    operations = actions.copy()
+    operations = add_net_action_columns(actions)
     if "action_date" in operations.columns:
         operations["action_date"] = pd.to_datetime(operations["action_date"], errors="coerce").dt.normalize()
     date_col = "bd" if "bd" in operations.columns else "entry_date" if "entry_date" in operations.columns else None
@@ -1499,7 +1581,7 @@ def render_operations_tab(actions: pd.DataFrame) -> None:
     for col in ["action_seq", "shares_delta", "shares_open_after"]:
         if col in operations.columns:
             operations[col] = pd.to_numeric(operations[col], errors="coerce")
-    for col in ["realized_r_delta", "realized_r_cum_position"]:
+    for col in ["realized_r_delta", "realized_r_cum_position", "price", "trade_value", "cost_cash", "cost_r"]:
         if col in operations.columns:
             operations[col] = pd.to_numeric(operations[col], errors="coerce")
 
@@ -1530,8 +1612,12 @@ def render_operations_tab(actions: pd.DataFrame) -> None:
             "action_seq",
             "shares_delta",
             "shares_open_after",
-            "realized_r_delta",
-            "realized_r_cum_position",
+            "price",
+            "trade_value",
+            "realized_r_net_delta",
+            "realized_r_net_cum_position",
+            "cost_cash",
+            "cost_r",
             "note",
             "position_id",
         ]
@@ -2322,6 +2408,10 @@ def build_closed_positions_summary(positions: pd.DataFrame, actions: pd.DataFram
     actions_df["shares_open_after"] = pd.to_numeric(actions_df.get("shares_open_after"), errors="coerce")
     actions_df["realized_r_delta"] = pd.to_numeric(actions_df.get("realized_r_delta"), errors="coerce")
     actions_df["realized_r_cum_position"] = pd.to_numeric(actions_df.get("realized_r_cum_position"), errors="coerce")
+    actions_df["cost_r_cum_position"] = pd.to_numeric(
+        actions_df["cost_r_cum_position"] if "cost_r_cum_position" in actions_df.columns else pd.Series(float("nan"), index=actions_df.index),
+        errors="coerce",
+    )
     if "ticker" in positions_df.columns:
         positions_df["ticker"] = positions_df["ticker"].astype(str).str.strip().str.upper()
     if "ticker" in actions_df.columns:
@@ -2352,7 +2442,8 @@ def build_closed_positions_summary(positions: pd.DataFrame, actions: pd.DataFram
         .groupby("position_id", dropna=False)
         .agg(
             close_date=("action_date", "last"),
-            realized_r_total=("realized_r_cum_position", "last"),
+            realized_r_gross=("realized_r_cum_position", "last"),
+            costs_r=("cost_r_cum_position", "last"),
             close_action_type=("action_type", "last"),
             close_note=("note", "last"),
         )
@@ -2367,9 +2458,11 @@ def build_closed_positions_summary(positions: pd.DataFrame, actions: pd.DataFram
     )
 
     summary = close_summary.merge(position_static, on="position_id", how="left")
+    summary["costs_usd"] = summary["position_id"].astype(str).map(costs_usd_by_position(actions))
     summary = summary.merge(partial_summary, on="position_id", how="left")
     summary["partial_count"] = pd.to_numeric(summary.get("partial_count"), errors="coerce").fillna(0).astype(int)
     summary["holding_days"] = (summary["close_date"] - summary["bd"]).dt.days.add(1)
+    summary["realized_r_total"] = (summary["realized_r_gross"] - summary["costs_r"].fillna(0.0)).round(4)
     summary["outcome"] = "breakeven"
     summary.loc[summary["realized_r_total"] > 0, "outcome"] = "win"
     summary.loc[summary["realized_r_total"] < 0, "outcome"] = "loss"
@@ -2446,6 +2539,7 @@ def _summarize_closed_trades(closed_df: pd.DataFrame) -> dict[str, object]:
             "trades": 0, "wins": 0, "losses": 0, "breakeven": 0, "win_rate": None,
             "realized_r_total": 0.0, "expectancy_r": None, "avg_win_r": None, "avg_loss_r": None,
             "best_trade_r": None, "worst_trade_r": None, "avg_holding_days": None,
+            "costs_r_total": 0.0, "costs_usd_total": 0.0, "avg_cost_r": None,
         }
     wins = closed_df.loc[closed_df["outcome"] == "win"]
     losses = closed_df.loc[closed_df["outcome"] == "loss"]
@@ -2464,6 +2558,9 @@ def _summarize_closed_trades(closed_df: pd.DataFrame) -> dict[str, object]:
         "best_trade_r": float(pd.to_numeric(closed_df["realized_r_total"], errors="coerce").max()) if len(closed_df) else None,
         "worst_trade_r": float(pd.to_numeric(closed_df["realized_r_total"], errors="coerce").min()) if len(closed_df) else None,
         "avg_holding_days": float(pd.to_numeric(closed_df["holding_days"], errors="coerce").mean()) if len(closed_df) else None,
+        "costs_r_total": float(pd.to_numeric(closed_df.get("costs_r"), errors="coerce").fillna(0).sum()),
+        "costs_usd_total": float(pd.to_numeric(closed_df.get("costs_usd"), errors="coerce").fillna(0).sum()),
+        "avg_cost_r": float(pd.to_numeric(closed_df.get("costs_r"), errors="coerce").fillna(0).mean()) if len(closed_df) else None,
     }
 
 
@@ -2471,14 +2568,21 @@ def render_closed_trade_summary(summary: dict[str, object], *, prefix: str = "")
     col1, col2, col3, col4, col5 = st.columns(5)
     col1.metric(f"{prefix}Trade chiusi".strip(), int(summary["trades"]))
     col2.metric("Win rate", "N/D" if summary["win_rate"] is None else f"{summary['win_rate'] * 100:.2f}%")
-    col3.metric("Realized R", f"{summary['realized_r_total']:.4f}")
+    col3.metric("Realized R netto", f"{summary['realized_r_total']:.4f}")
     col4.metric("Expectancy R", "N/D" if summary["expectancy_r"] is None else f"{summary['expectancy_r']:.4f}")
     col5.metric("Avg Holding", "N/D" if summary["avg_holding_days"] is None else f"{summary['avg_holding_days']:.1f}")
-    col6, col7, col8, col9 = st.columns(4)
+    col6, col7, col8, col9, col10 = st.columns(5)
     col6.metric("Wins", int(summary["wins"]))
     col7.metric("Losses", int(summary["losses"]))
     col8.metric("Best R", "N/D" if summary["best_trade_r"] is None else f"{summary['best_trade_r']:.4f}")
     col9.metric("Worst R", "N/D" if summary["worst_trade_r"] is None else f"{summary['worst_trade_r']:.4f}")
+    col10.metric(
+        "Costi",
+        f"{summary['costs_r_total']:.2f} R",
+        f"{summary['costs_usd_total']:,.2f} $" + ("" if summary["avg_cost_r"] is None else f" · {summary['avg_cost_r']:.3f} R/trade"),
+        delta_color="off",
+        help="costi dei trade chiusi del periodo, gia' dedotti dal Realized R netto",
+    )
 
 
 def render_month_tab(closed_df: pd.DataFrame) -> None:
@@ -2492,7 +2596,7 @@ def render_month_tab(closed_df: pd.DataFrame) -> None:
     scoped = closed_df.loc[closed_df["bd"].dt.strftime("%Y-%m") == selected_month].copy()
     render_closed_trade_summary(_summarize_closed_trades(scoped), prefix=f"{selected_month} ")
     st.dataframe(
-        scoped[[c for c in ["bd", "close_date", "ticker", "realized_r_total", "outcome", "holding_days", "r_multiplier", "close_reason"] if c in scoped.columns]],
+        scoped[[c for c in ["bd", "close_date", "ticker", "realized_r_total", "costs_r", "costs_usd", "outcome", "holding_days", "r_multiplier", "close_reason"] if c in scoped.columns]],
         width="stretch",
         hide_index=True,
     )
@@ -2509,7 +2613,7 @@ def render_year_tab(closed_df: pd.DataFrame) -> None:
     scoped = closed_df.loc[closed_df["bd"].dt.year == int(selected_year)].copy()
     render_closed_trade_summary(_summarize_closed_trades(scoped), prefix=f"{selected_year} ")
     st.dataframe(
-        scoped[[c for c in ["bd", "close_date", "ticker", "realized_r_total", "outcome", "holding_days", "r_multiplier", "close_reason"] if c in scoped.columns]],
+        scoped[[c for c in ["bd", "close_date", "ticker", "realized_r_total", "costs_r", "costs_usd", "outcome", "holding_days", "r_multiplier", "close_reason"] if c in scoped.columns]],
         width="stretch",
         hide_index=True,
     )
@@ -2542,17 +2646,21 @@ def render_balance_tab(state: pd.DataFrame) -> None:
         return
     working = state.copy()
     working["date"] = pd.to_datetime(working["date"], errors="coerce").dt.normalize()
-    for col in ["equity_mtm_r", "realized_r_cum", "unrealized_r", "drawdown_mtm_r", "open_positions_count"]:
+    for col in [
+        "equity_mtm_r", "realized_r_cum", "unrealized_r", "drawdown_mtm_r", "open_positions_count",
+        "costs_r_cum", "realized_r_cum_net", "equity_mtm_r_net", "drawdown_mtm_r_net",
+    ]:
         if col in working.columns:
             working[col] = pd.to_numeric(working[col], errors="coerce")
     latest = working.sort_values("date").iloc[-1]
-    col1, col2, col3, col4 = st.columns(4)
+    col1, col2, col3, col4, col5 = st.columns(5)
     col1.metric("Ultima BD", latest["date"].strftime("%Y-%m-%d") if pd.notna(latest["date"]) else "N/D")
-    col2.metric("Equity MTM R", f"{latest.get('equity_mtm_r', 0.0):.4f}")
-    col3.metric("Realized R", f"{latest.get('realized_r_cum', 0.0):.4f}")
-    col4.metric("Drawdown MTM R", f"{latest.get('drawdown_mtm_r', 0.0):.4f}")
-    st.line_chart(working.set_index("date")[[c for c in ["equity_mtm_r", "realized_r_cum", "drawdown_mtm_r"] if c in working.columns]])
-    st.dataframe(working.tail(30), width="stretch", hide_index=True)
+    col2.metric("Equity MTM R netto", f"{net_or_gross(latest, 'equity_mtm_r_net', 'equity_mtm_r'):.4f}")
+    col3.metric("Realized R netto", f"{net_or_gross(latest, 'realized_r_cum_net', 'realized_r_cum'):.4f}")
+    col4.metric("Drawdown MTM R netto", f"{net_or_gross(latest, 'drawdown_mtm_r_net', 'drawdown_mtm_r'):.4f}")
+    col5.metric("Costi cumulati R", "N/D" if pd.isna(latest.get("costs_r_cum")) else f"{latest['costs_r_cum']:.4f}")
+    st.line_chart(working.set_index("date")[[c for c in ["equity_mtm_r_net", "realized_r_cum_net", "drawdown_mtm_r_net"] if c in working.columns]])
+    st.dataframe(hide_gross_state_columns(working.tail(30)), width="stretch", hide_index=True)
 
 
 def render_entry_context_tab(closed_df: pd.DataFrame) -> None:
@@ -2582,7 +2690,7 @@ def render_entry_context_tab(closed_df: pd.DataFrame) -> None:
     bucket_df = pd.DataFrame(rows).sort_values("bucket").reset_index(drop=True)
     st.dataframe(bucket_df, width="stretch", hide_index=True)
     st.dataframe(
-        scoped[[c for c in ["screen_date", "bd", "close_date", "ticker", metric_option, "realized_r_total", "outcome", "close_reason"] if c in scoped.columns]],
+        scoped[[c for c in ["screen_date", "bd", "close_date", "ticker", metric_option, "realized_r_total", "costs_r", "costs_usd", "outcome", "close_reason"] if c in scoped.columns]],
         width="stretch",
         hide_index=True,
     )

@@ -188,7 +188,7 @@ def build_state_df(strategy_id: str, variant_id: str) -> pd.DataFrame:
             "open_tickers": state_df["open_tickers"].astype(str),
         }
     )
-    return result_df[PORTFOLIO_STATE_DAILY_COLUMNS].copy()
+    return result_df.reindex(columns=PORTFOLIO_STATE_DAILY_COLUMNS)
 
 
 def save_state_outputs(

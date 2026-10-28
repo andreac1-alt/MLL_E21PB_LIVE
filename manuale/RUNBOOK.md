@@ -147,6 +147,13 @@ Nota app:
 - nella tab `Portfolio`, la sezione `Ultimi 5 trade conclusi` evidenzia in rosso solo i trade con `realized_r_total` negativo, non piu' tutti gli stop loss: uno stop a break-even dopo `PARTIAL_1` non viene colorato
 - nella tab `Portfolio`, la sezione `Andamento ultima BD` mostra: delta MTM R giornaliero assoluto e in %, realized e unrealized del giorno, vol giorno (variazione unrealized R per posizione, in valore assoluto) con z-score vs la EWMA std span 21 del Flat-Out Signal, chiusure vs BD-1 divise profit/BE/loss (classificate sul total R della posizione, banda BE ±0.2 R), conteggi nuovi ingressi/partial/full exit e best/worst mover del giorno; il vol giorno viene mostrato anche quando il portfolio e' sotto le 10 posizioni che la EWMA del segnale esclude
 
+## Costi Di Transazione
+
+- i costi del broker sono in `config/broker_costs.py`; se cambi broker o tariffe aggiungi un profilo con un nuovo `valid_from`, non modificare quello vecchio
+- dopo ogni modifica della config: `venv/bin/python scripts/recompute_costs.py` (dry-run, mostra l'impatto) e poi `--write` per salvare
+- lo step 3 applica i costi in automatico a ogni BD; se segnala azioni storiche senza `price`, lanciare lo script sopra
+- nell'app e su Telegram si vedono solo valori netti costi; i costi sono mostrati aggregati e come colonna Costi R / Costi $ su ogni trade
+
 ## Stati Trade
 
 Stati supportati da `trade_state`:

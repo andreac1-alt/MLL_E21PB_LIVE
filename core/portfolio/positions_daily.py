@@ -599,7 +599,7 @@ def build_positions_df(strategy_id: str, variant_id: str) -> pd.DataFrame:
             "carry_out_to_next_year": filtered_df["carry_out_to_next_year"].astype(bool),
         }
     )
-    return positions_df[PORTFOLIO_POSITIONS_DAILY_COLUMNS].copy()
+    return positions_df.reindex(columns=PORTFOLIO_POSITIONS_DAILY_COLUMNS)
 
 
 def save_positions_outputs(

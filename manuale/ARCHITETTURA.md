@@ -84,6 +84,12 @@ La variante operativa corrente del layer live e':
 
 `base`
 
+### Costi di transazione
+
+- `config/broker_costs.py`: profili costi broker con `valid_from`, unico punto da modificare
+- `core/portfolio/costs.py`: costo per BUY/SELL e colonne nette di actions/positions/state, chiamato da step 3 e da `scripts/recompute_costs.py`
+- le colonne lorde restano la base di Flat-Out Signal, forced-flat overlay e momentum signal
+
 ## Layer Legacy
 
 Il vecchio layer `trading_day` e gli script `run_trading_day.py` /

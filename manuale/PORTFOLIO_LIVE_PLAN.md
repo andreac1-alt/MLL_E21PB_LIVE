@@ -144,19 +144,25 @@ P&L:
 - unrealized R = `(close_price - entry_price) * shares_open / risk_amount`
 - `r_multiplier_final` resta un input di sizing e diagnostica, non un moltiplicatore diretto del P&L realizzato
 
-## TODO - Costi Di Transazione E Cambio Valuta
+## Costi Di Transazione E Cambio Valuta
 
-`realized_r`, `unrealized_r` e `realized_r_cum` calcolati in `3_build_portfolio_day.py` sono attualmente P&L lordo: nessuna commissione di transazione e nessun costo di cambio valuta (i ticker sono azioni USA in USD, operativita' presumibilmente in EUR).
+Le colonne lorde (`realized_r_delta`, `realized_r_cum`, `unrealized_r`, `equity_mtm_r`, `total_mtm_r`, `mtm_r_day`, `drawdown_mtm_r`) restano invariate: alimentano Flat-Out Signal, forced-flat overlay e momentum signal, che non devono cambiare comportamento.
 
-Da fare in un secondo momento:
+I costi stanno in colonne affiancate:
 
-- integrare nel calcolo di `realized_r`/`unrealized_r` un costo per trade e un costo di cambio valuta
-- il riferimento corretto e' il modello gia' presente nel modulo legacy `core/analysis/trade_lifecycle.py` (non collegato alla pipeline live attuale, ma con la formula giusta):
-  - `ORDER_COST = 1.0` (costo fisso per ordine)
-  - `FX_COST_PCT = 0.005` (0.5% di costo di cambio sul controvalore)
-  - `entry_costs = ORDER_COST + (initial_value * FX_COST_PCT)`
-  - `realized_costs_leg = ORDER_COST + entry_costs_share`
-- finche' questo non e' integrato, `realized_r_cum` e le viste app (`Portfolio`, `Balance`, `Mese`, `Anno`, `Consuntivo`) vanno lette come P&L lordo, non netto
+- `portfolio_actions_daily`: `price`, `trade_value`, `cost_cash` (USD), `cost_r`, `cost_r_cum_position`, `cost_profile`
+- `portfolio_positions_daily`: `costs_r` (cumulati della posizione fino alla data), `total_mtm_r_net`
+- `portfolio_state_daily`: `costs_r_cum`, `realized_r_cum_net`, `equity_mtm_r_net`, `drawdown_mtm_r_net` (da picco, partendo da 0)
+
+Regole:
+
+- parametri in `config/broker_costs.py`, unico file da modificare se cambia il broker; ogni profilo ha un `valid_from` e vale per le azioni da quella data in poi
+- calcolo in `core/portfolio/costs.py`; ogni BUY/SELL paga il proprio costo nel giorno dell'azione: commissione + cambio sul controvalore
+- `cost_r = cost_cash / risk_amount`
+- profilo attuale `saxo_2026`, ricavato dagli statement BG Saxo 2026: 1 USD per ordine + 0.25% di cambio sia in acquisto sia in vendita; Exchange Fee trascurabile
+- a ogni BD lo step 3 ricalcola i costi su tutte le azioni e le colonne nette su tutto lo storico
+- `scripts/recompute_costs.py` (dry-run di default, `--write` per salvare) ricava il `price` delle azioni scritte prima dei costi e riallinea lo storico; va rilanciato dopo una correzione a posteriori della config
+- l'app (e Telegram) espone solo valori netti; il lordo resta nei CSV ma non viene mostrato. I costi sono visibili aggregati (tab Portfolio: cumulati, anno, ultima BD, medio per ordine; Mese/Anno/Consuntivo: costi del periodo) e per trade (colonne Costi R e Costi $)
 
 ## Regole Partial
 

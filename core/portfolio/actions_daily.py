@@ -200,7 +200,7 @@ def build_actions_df(strategy_id: str, variant_id: str) -> pd.DataFrame:
         return pd.DataFrame(columns=PORTFOLIO_ACTIONS_DAILY_COLUMNS)
 
     actions_df = pd.DataFrame(action_rows)
-    return actions_df[PORTFOLIO_ACTIONS_DAILY_COLUMNS].copy()
+    return actions_df.reindex(columns=PORTFOLIO_ACTIONS_DAILY_COLUMNS)
 
 
 def save_actions_outputs(
