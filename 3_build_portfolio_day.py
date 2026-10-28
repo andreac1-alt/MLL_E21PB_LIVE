@@ -720,6 +720,12 @@ def build_actions_for_bd(
             action_type = "SELL_PARTIAL_2"
         else:
             action_type = "SELL_CLOSE"
+        note = str(row.get("close_reason", "") or status)
+        if (
+            note.upper() == "STOP_LOSS"
+            and float(row["current_stop_loss"]) >= float(row["entry_price"])
+        ):
+            note = "STOP_LOSS_BE"
         append_action(
             action_rows,
             action_date=buy_date,
@@ -735,7 +741,7 @@ def build_actions_for_bd(
             shares_open_after=current_shares_open,
             realized_r_delta=realized_delta,
             realized_r_cum_position=realized_cum,
-            note=str(row.get("close_reason", "") or status),
+            note=note,
         )
 
     return pd.DataFrame(action_rows, columns=PORTFOLIO_ACTIONS_DAILY_COLUMNS)

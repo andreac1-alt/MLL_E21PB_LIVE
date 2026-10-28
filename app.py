@@ -16,7 +16,7 @@ from core.market.semaforo import (
 )
 from core.portfolio.momentum_signal import load_momentum_signal
 from core.portfolio.etf_context import save_etf_context_for_sd
-from core.risk.flat_out_signal import compute_flat_out_signal, LOOKBACK_DAYS, MIN_POSITIONS, VOL_THR
+from core.risk.flat_out_signal import compute_flat_out_signal, EWMA_SPAN, LOOKBACK_DAYS, MIN_POSITIONS, VOL_THR
 from core.risk.forced_flat_overlay import (
     OVERLAY_STATUS_ACTIVE_FLAT,
     OVERLAY_STATUS_INACTIVE,
@@ -522,8 +522,17 @@ def render_overview_tab(state: pd.DataFrame) -> None:
     col4.metric("Ultima SD con cartella", latest_sd.strftime("%Y-%m-%d") if latest_sd is not None else "n/a")
 
     st.markdown("Comando operativo:")
-    st.code("venv/bin/python scripts/run_live_sd.py", language="bash")
-    st.caption("Premi Invio al prompt per usare la SD suggerita.")
+    st.code(
+        'cd "/Users/andreacecchini/SISTEMI DI TRADING/MLL1_E21PB_LIVE" && venv/bin/python scripts/run_live_sd.py',
+        language="bash",
+    )
+    st.caption("Aggiornamento sistema live: premi Invio al prompt per usare la SD suggerita.")
+
+    st.code(
+        'cd "/Users/andreacecchini/SISTEMI DI TRADING/MLL1_E21PB_MONITOR" && python3 morning.py',
+        language="bash",
+    )
+    st.caption("Morning check: calcola la riga del giorno per l'incolla nel foglio.")
 
     if not state.empty:
         sig_df = compute_flat_out_signal(state)
@@ -676,6 +685,7 @@ def format_second_screen_param_chips(config: SecondScreenConfig) -> str:
         f"Price vs EMA21 · max dist {config.max_dist_ema21_pct:.1f}%",
         f"EMA21 slope 5d · min {config.min_ema21_slope_pct_5:.2f}%",
         f"Sessions since high · {config.min_sessions_since_high}-{config.max_sessions_since_high}",
+        f"Price vs SMA50 · min dist {config.min_dist_sma50_pct:.1f}%",
         f"Prev open-close diff · <= {config.max_prev_day_open_close_diff_pct:.1f}%",
         f"Intraday vs ADR14 · <= {config.max_intraday_vs_adr14_multiple:.1f}x",
         f"Last day excursion · <= {config.max_last_day_excursion_pct:.1f}%",
@@ -1006,6 +1016,63 @@ def render_second_screen_tab() -> None:
     render_second_screen_last_90_days_chart(selected_sd)
 
 
+@st.cache_data(show_spinner=False)
+def get_close_price_on_or_before(ticker: str, as_of: pd.Timestamp) -> float | None:
+    try:
+        history = load_daily_history_from_cache(ticker)
+    except Exception:
+        return None
+    if history.empty or "Close" not in history.columns:
+        return None
+    idx = pd.to_datetime(history.index).normalize()
+    mask = idx <= pd.Timestamp(as_of).normalize()
+    if not mask.any():
+        return None
+    return float(history.loc[mask, "Close"].iloc[-1])
+
+
+def add_distance_from_sl(df: pd.DataFrame, state: pd.DataFrame, as_of_date: pd.Timestamp) -> pd.DataFrame:
+    result = df.copy()
+    result["distance_from_sl"] = pd.NA
+    if result.empty or "bd" not in result.columns or "ticker" not in result.columns:
+        return result
+
+    trade_state_df = load_trade_state_df_for_latest_bd(state)
+    if trade_state_df.empty or "current_stop_loss" not in trade_state_df.columns:
+        return result
+
+    if "trade_status" in trade_state_df.columns:
+        trade_state_df = trade_state_df.loc[trade_state_df["trade_status"].astype(str).str.upper().ne("SKIPPED")]
+    trade_state_df = trade_state_df.sort_values(["ticker", "buy_date", "trade_id"]).copy()
+    trade_state_df["bd_rank"] = trade_state_df.groupby(["ticker", "buy_date"]).cumcount() + 1
+
+    result["bd"] = pd.to_datetime(result["bd"], errors="coerce").dt.normalize()
+    sort_cols = [c for c in ["ticker", "bd", "position_id"] if c in result.columns]
+    result = result.sort_values(sort_cols).copy()
+    if "position_id" in result.columns:
+        result["bd_rank"] = result.groupby(["ticker", "bd"])["position_id"].rank(method="dense").astype(int)
+    else:
+        result["bd_rank"] = result.groupby(["ticker", "bd"]).cumcount() + 1
+
+    result = result.merge(
+        trade_state_df[["ticker", "buy_date", "bd_rank", "current_stop_loss"]],
+        left_on=["ticker", "bd", "bd_rank"],
+        right_on=["ticker", "buy_date", "bd_rank"],
+        how="left",
+    )
+
+    for idx, row in result.iterrows():
+        stop = row.get("current_stop_loss")
+        ticker = row.get("ticker")
+        if pd.isna(stop) or not ticker:
+            continue
+        close_price = get_close_price_on_or_before(str(ticker), pd.Timestamp(as_of_date))
+        if close_price is not None:
+            result.at[idx, "distance_from_sl"] = round(close_price - float(stop), 4)
+
+    return result.drop(columns=["buy_date", "bd_rank"], errors="ignore")
+
+
 def render_portfolio_tab(state: pd.DataFrame, positions: pd.DataFrame, actions: pd.DataFrame, closed_df: pd.DataFrame) -> None:
     st.subheader("Portfolio")
     if state.empty:
@@ -1022,12 +1089,120 @@ def render_portfolio_tab(state: pd.DataFrame, positions: pd.DataFrame, actions: 
     col4.metric("Open positions", latest_state.get("open_positions_count", "n/a"))
     col5.metric("Drawdown MTM R", latest_state.get("drawdown_mtm_r", "n/a"))
 
+    sig_df = compute_flat_out_signal(state)
+    sig_df["date"] = pd.to_datetime(sig_df["date"])
+
+    st.markdown("**Andamento ultima BD**")
+    be_r_eps = 0.2
+    state_sorted = state.copy()
+    state_sorted["_date"] = to_date_series(state_sorted["date"])
+    state_sorted = state_sorted.sort_values("_date").reset_index(drop=True)
+    prev_state = state_sorted.iloc[-2] if len(state_sorted) >= 2 else None
+
+    equity_now = pd.to_numeric(latest_state.get("equity_mtm_r"), errors="coerce")
+    realized_now = pd.to_numeric(latest_state.get("realized_r_cum"), errors="coerce")
+    unrealized_now = pd.to_numeric(latest_state.get("unrealized_r"), errors="coerce")
+    equity_prev = realized_prev = unrealized_prev = float("nan")
+    if prev_state is not None:
+        equity_prev = pd.to_numeric(prev_state.get("equity_mtm_r"), errors="coerce")
+        realized_prev = pd.to_numeric(prev_state.get("realized_r_cum"), errors="coerce")
+        unrealized_prev = pd.to_numeric(prev_state.get("unrealized_r"), errors="coerce")
+    mtm_delta_abs = equity_now - equity_prev
+    mtm_delta_pct = (
+        mtm_delta_abs / abs(equity_prev) * 100
+        if pd.notna(equity_prev) and equity_prev != 0
+        else float("nan")
+    )
+    realized_day = realized_now - realized_prev
+    unrealized_day = unrealized_now - unrealized_prev
+
+    pos_count_now = pd.to_numeric(latest_state.get("open_positions_count"), errors="coerce")
+    vol_day = (
+        abs(unrealized_day) / max(float(pos_count_now), 1.0)
+        if pd.notna(unrealized_day) and pd.notna(pos_count_now)
+        else float("nan")
+    )
+    vol_ma = pd.to_numeric(sig_df.iloc[-1].get("ewma_vol"), errors="coerce")
+    vol_zscore = vol_day / vol_ma if pd.notna(vol_day) and pd.notna(vol_ma) and vol_ma > 0 else float("nan")
+
+    closures_total = closures_profit = closures_be = closures_loss = 0
+    best_mover_label = worst_mover_label = "n/a"
+    if not positions.empty and latest_bd is not None:
+        pos_bd = positions.loc[to_date_series(positions["date"]).eq(latest_bd)].copy()
+        closed_today_rows = pos_bd.loc[pos_bd["closed_today"].astype(str).str.lower().isin(["true", "1"])]
+        closed_r = pd.to_numeric(closed_today_rows["total_mtm_r"], errors="coerce").fillna(0.0)
+        closures_total = int(len(closed_r))
+        closures_profit = int((closed_r > be_r_eps).sum())
+        closures_loss = int((closed_r < -be_r_eps).sum())
+        closures_be = closures_total - closures_profit - closures_loss
+
+        if prev_state is not None:
+            prev_bd = state_sorted["_date"].iloc[-2]
+            pos_prev_bd = positions.loc[
+                to_date_series(positions["date"]).eq(prev_bd), ["position_id", "total_mtm_r"]
+            ]
+            movers = pos_bd.merge(pos_prev_bd, on="position_id", how="left", suffixes=("", "_prev"))
+            movers["r_day"] = (
+                pd.to_numeric(movers["total_mtm_r"], errors="coerce")
+                - pd.to_numeric(movers["total_mtm_r_prev"], errors="coerce").fillna(0.0)
+            )
+            movers = movers.loc[movers["r_day"].abs() > 1e-9]
+            if not movers.empty:
+                best_row = movers.loc[movers["r_day"].idxmax()]
+                worst_row = movers.loc[movers["r_day"].idxmin()]
+                best_mover_label = f"{best_row['ticker']} {best_row['r_day']:+.2f} R"
+                worst_mover_label = f"{worst_row['ticker']} {worst_row['r_day']:+.2f} R"
+
+    day_col1, day_col2, day_col3, day_col4, day_col5 = st.columns(5)
+    day_col1.metric(
+        "Δ MTM R giorno",
+        f"{mtm_delta_abs:+.2f} R" if pd.notna(mtm_delta_abs) else "n/a",
+        f"{mtm_delta_pct:+.2f}%" if pd.notna(mtm_delta_pct) else None,
+        help="variazione di equity_mtm_r rispetto alla BD precedente, assoluta e in percentuale",
+    )
+    day_col2.metric(
+        "Realized R giorno",
+        f"{realized_day:+.2f}" if pd.notna(realized_day) else "n/a",
+    )
+    day_col3.metric(
+        "Δ Unrealized giorno",
+        f"{unrealized_day:+.2f}" if pd.notna(unrealized_day) else "n/a",
+    )
+    day_col4.metric(
+        "Vol giorno",
+        f"{vol_day:.4f}" if pd.notna(vol_day) else "n/a",
+        (
+            f"{vol_zscore:.2f}σ vs EWMA{EWMA_SPAN} {vol_ma:.4f}"
+            if pd.notna(vol_zscore)
+            else f"EWMA{EWMA_SPAN} {vol_ma:.4f}" if pd.notna(vol_ma) else None
+        ),
+        delta_color="off",
+        help=(
+            "variazione giornaliera unrealized R normalizzata per posizione (valore assoluto); "
+            "z-score = movimento del giorno / EWMA std span 21 della stessa serie: sopra ~2 sigma la "
+            "giornata e' anomala rispetto al regime recente. L'EWMA esclude le sessioni con meno di "
+            "10 posizioni, il valore del giorno viene mostrato comunque"
+        ),
+    )
+    day_col5.metric(
+        "Chiusure vs BD-1",
+        str(closures_total),
+        f"{closures_profit} profit / {closures_be} BE / {closures_loss} loss" if closures_total else None,
+        delta_color="off",
+        help=f"posizioni chiuse nella BD, classificate sul total R della posizione (|R| <= {be_r_eps:.2f} = BE)",
+    )
+
+    flow_col1, flow_col2, flow_col3, flow_col4, flow_col5 = st.columns(5)
+    flow_col1.metric("Nuovi ingressi", latest_state.get("new_entries_count", "n/a"))
+    flow_col2.metric("Partial exit", latest_state.get("partial_exit_count", "n/a"))
+    flow_col3.metric("Full exit", latest_state.get("full_exit_count", "n/a"))
+    flow_col4.metric("Best mover", best_mover_label, help="posizione con la variazione R giornaliera migliore")
+    flow_col5.metric("Worst mover", worst_mover_label, help="posizione con la variazione R giornaliera peggiore")
+
     st.markdown("Ultimo state")
     st.dataframe(state.tail(12), width="stretch", hide_index=True)
 
     st.markdown("**Flat-Out Signal — vol_delta_10d**")
-    sig_df = compute_flat_out_signal(state)
-    sig_df["date"] = pd.to_datetime(sig_df["date"])
     sig_df["ewma_vol_10d_ago"] = sig_df["ewma_vol"].shift(LOOKBACK_DAYS)
     sig_df["open_positions_10d_ago"] = sig_df["open_positions_count"].shift(LOOKBACK_DAYS)
 
@@ -1157,8 +1332,9 @@ def render_portfolio_tab(state: pd.DataFrame, positions: pd.DataFrame, actions: 
 
     if not positions.empty and latest_bd is not None:
         latest_positions = positions.loc[to_date_series(positions["date"]).eq(latest_bd)].copy()
-        open_positions = latest_positions.loc[latest_positions["is_open"].astype(str).str.lower().isin(["true", "1"])]
+        open_positions = latest_positions.loc[latest_positions["is_open"].astype(str).str.lower().isin(["true", "1"])].copy()
         st.markdown("Posizioni aperte ultima BD")
+        open_positions = add_distance_from_sl(open_positions, state, latest_bd)
         cols = [
             "ticker",
             "bd" if "bd" in open_positions.columns else "entry_date",
@@ -1168,9 +1344,17 @@ def render_portfolio_tab(state: pd.DataFrame, positions: pd.DataFrame, actions: 
             "realized_r_partial",
             "unrealized_r",
             "total_mtm_r",
+            "distance_from_sl",
             "position_status",
         ]
-        st.dataframe(open_positions[[c for c in cols if c in open_positions.columns]], width="stretch", hide_index=True)
+        st.dataframe(
+            open_positions[[c for c in cols if c in open_positions.columns]],
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "distance_from_sl": st.column_config.NumberColumn("Distance from SL ($)", format="%.2f"),
+            },
+        )
 
     st.markdown("Ultimi 5 trade conclusi")
     if closed_df.empty:
@@ -1189,13 +1373,14 @@ def render_portfolio_tab(state: pd.DataFrame, positions: pd.DataFrame, actions: 
         ]
         last_closed_display = last_closed[[c for c in closed_cols if c in last_closed.columns]].copy()
 
-        def _highlight_stop_loss(row: pd.Series) -> list[str]:
-            is_stop_loss = str(row.get("close_reason", "")) in {"initial_SL", "1_SL", "2_SL", "STOP_LOSS"}
-            style = "background-color: rgba(255, 0, 0, 0.18)" if is_stop_loss else ""
+        def _highlight_negative_r(row: pd.Series) -> list[str]:
+            realized_r = pd.to_numeric(row.get("realized_r_total"), errors="coerce")
+            is_negative = pd.notna(realized_r) and realized_r < 0
+            style = "background-color: rgba(255, 0, 0, 0.18)" if is_negative else ""
             return [style] * len(row)
 
         st.dataframe(
-            last_closed_display.style.apply(_highlight_stop_loss, axis=1),
+            last_closed_display.style.apply(_highlight_negative_r, axis=1),
             width="stretch",
             hide_index=True,
             column_config={
@@ -1224,6 +1409,77 @@ def render_portfolio_tab(state: pd.DataFrame, positions: pd.DataFrame, actions: 
                 "note",
             ]
             st.dataframe(latest_actions[[c for c in cols if c in latest_actions.columns]], width="stretch", hide_index=True)
+
+    render_equity_positions_chart(state)
+
+
+def render_equity_positions_chart(state: pd.DataFrame) -> None:
+    st.markdown("**Equity MTM R e posizioni aperte**")
+
+    chart_df = state.copy()
+    chart_df["date"] = to_date_series(chart_df["date"])
+    chart_df["equity_mtm_r"] = pd.to_numeric(chart_df.get("equity_mtm_r"), errors="coerce")
+    chart_df["open_positions_count"] = pd.to_numeric(chart_df.get("open_positions_count"), errors="coerce")
+    chart_df = chart_df.dropna(subset=["date"]).sort_values("date")
+    chart_df = chart_df[chart_df["equity_mtm_r"].notna() | chart_df["open_positions_count"].notna()]
+
+    if chart_df.empty:
+        st.caption("Nessuno storico portfolio_state disponibile.")
+        return
+
+    chart_df["equity_mtm_r_sma10"] = chart_df["equity_mtm_r"].rolling(10).mean()
+
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(
+        x=chart_df["date"],
+        y=chart_df["open_positions_count"],
+        mode="lines",
+        line=dict(color="#9AA9B8", width=1.4),
+        hovertemplate="%{x|%Y-%m-%d}<br>posizioni aperte: %{y:.0f}<extra></extra>",
+        name="Posizioni aperte",
+        yaxis="y2",
+    ))
+    fig.add_trace(go.Scatter(
+        x=chart_df["date"],
+        y=chart_df["equity_mtm_r"],
+        mode="lines",
+        line=dict(color="#4C9BE8", width=2),
+        hovertemplate="%{x|%Y-%m-%d}<br>equity MTM: %{y:.2f} R<extra></extra>",
+        name="Equity MTM R",
+        yaxis="y",
+    ))
+    fig.add_trace(go.Scatter(
+        x=chart_df["date"],
+        y=chart_df["equity_mtm_r_sma10"],
+        mode="lines",
+        line=dict(color="#E8873C", width=1.6),
+        hovertemplate="%{x|%Y-%m-%d}<br>SMA10: %{y:.2f} R<extra></extra>",
+        name="SMA10 Equity MTM R",
+        yaxis="y",
+        connectgaps=False,
+    ))
+    fig.add_hline(y=0, line_dash="dash", line_color="#8A96A3", line_width=1)
+    fig.update_layout(
+        height=320,
+        margin=dict(l=0, r=0, t=10, b=0),
+        xaxis=dict(title="BD"),
+        yaxis=dict(title="Equity MTM (R)", zeroline=False),
+        yaxis2=dict(
+            title="Posizioni aperte",
+            overlaying="y",
+            side="right",
+            rangemode="tozero",
+            showgrid=False,
+        ),
+        hovermode="x unified",
+        legend=dict(orientation="h", y=1.12),
+        showlegend=True,
+    )
+    st.plotly_chart(fig, use_container_width=True)
+    st.caption(
+        "Equity mark-to-market in R con la sua SMA10 (asse sinistro) e numero di posizioni aperte "
+        "a fine BD (linea grigia, asse destro), da `portfolio_state_daily.csv`."
+    )
 
 
 def render_operations_tab(actions: pd.DataFrame) -> None:

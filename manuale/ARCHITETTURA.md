@@ -139,7 +139,7 @@ Responsabilita' principali:
 - `Overview`: stato generale del workspace live
 - `Market`: semaforo, `Blue On`, breadth e contesto mercato sulla `SD`
 - `First Screen` e `Second Screen`: lettura degli artifact `output/screening_day/`
-- `Portfolio`: stato live del portfolio e posizioni aperte
+- `Portfolio`: stato live del portfolio e posizioni aperte, con la sezione `Andamento ultima BD`: delta MTM R giornaliero (assoluto e %), realized/unrealized del giorno, vol giorno con z-score vs EWMA21, chiusure vs BD-1 divise profit/BE/loss, conteggi ingressi/exit e best/worst mover
 - `Operazioni`: una riga per ogni action di `portfolio_actions_daily.csv`, in ordine cronologico inverso
 - `Trade Console`: console ticker-level per verifica baseline, mercato, moltiplicatori, ETF filter ed entry
 - `Mese`, `Anno`, `Consuntivo`: reporting su soli trade chiusi, attribuiti per `BD`

@@ -130,7 +130,7 @@ L'app espone:
 - `Market`: semaforo, `Blue On`, breadth e diagnostica mercato
 - `First Screen`: artifact del primo screening sulla `SD`
 - `Second Screen`: artifact del secondo screening, widget chart ed ETF context
-- `Portfolio`: ultimo portfolio disponibile e posizioni aperte
+- `Portfolio`: ultimo portfolio disponibile, posizioni aperte e sezione `Andamento ultima BD`
 - `Operazioni`: tabella action-level da `portfolio_actions_daily.csv`
 - `Trade Console`: vista operativa ticker-level con dati, mercato, moltiplicatori, ETF filter ed entry
 - `Mese`: reporting su trade chiusi attribuiti per `BD`
@@ -144,6 +144,8 @@ Nota app:
 - la tab `Operazioni` mostra una riga per ogni operazione effettiva
 - l'ordinamento di default e' cronologico inverso, con le piu' recenti prima
 - nella `Trade Console` i moltiplicatori devono riflettere le stesse fonti usate da `3_build_portfolio_day.py`
+- nella tab `Portfolio`, la sezione `Ultimi 5 trade conclusi` evidenzia in rosso solo i trade con `realized_r_total` negativo, non piu' tutti gli stop loss: uno stop a break-even dopo `PARTIAL_1` non viene colorato
+- nella tab `Portfolio`, la sezione `Andamento ultima BD` mostra: delta MTM R giornaliero assoluto e in %, realized e unrealized del giorno, vol giorno (variazione unrealized R per posizione, in valore assoluto) con z-score vs la EWMA std span 21 del Flat-Out Signal, chiusure vs BD-1 divise profit/BE/loss (classificate sul total R della posizione, banda BE ±0.2 R), conteggi nuovi ingressi/partial/full exit e best/worst mover del giorno; il vol giorno viene mostrato anche quando il portfolio e' sotto le 10 posizioni che la EWMA del segnale esclude
 
 ## Stati Trade
 
@@ -162,6 +164,8 @@ Stati supportati da `trade_state`:
 Il moltiplicatore e il sizing non appartengono allo step 2. Restano nel layer portfolio.
 
 Il P&L dopo l'acquisto non usa piu' il moltiplicatore ex ante: viene misurato ex post come cash P&L diviso `risk_amount`.
+
+Nella colonna `note` di `portfolio_actions_daily.csv`, uno stop scattato con stop gia' a break-even (dopo `PARTIAL_1`) viene marcato `STOP_LOSS_BE` invece di `STOP_LOSS`. Il `close_reason` nel `trade_state` resta `STOP_LOSS`: e' lui che pilota il prezzo di vendita in step 3 e la riclassificazione `initial_SL`/`1_SL`/`2_SL` nel reporting app.
 
 ## Doppia Natura del Wrapper
 

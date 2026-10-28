@@ -144,6 +144,20 @@ P&L:
 - unrealized R = `(close_price - entry_price) * shares_open / risk_amount`
 - `r_multiplier_final` resta un input di sizing e diagnostica, non un moltiplicatore diretto del P&L realizzato
 
+## TODO - Costi Di Transazione E Cambio Valuta
+
+`realized_r`, `unrealized_r` e `realized_r_cum` calcolati in `3_build_portfolio_day.py` sono attualmente P&L lordo: nessuna commissione di transazione e nessun costo di cambio valuta (i ticker sono azioni USA in USD, operativita' presumibilmente in EUR).
+
+Da fare in un secondo momento:
+
+- integrare nel calcolo di `realized_r`/`unrealized_r` un costo per trade e un costo di cambio valuta
+- il riferimento corretto e' il modello gia' presente nel modulo legacy `core/analysis/trade_lifecycle.py` (non collegato alla pipeline live attuale, ma con la formula giusta):
+  - `ORDER_COST = 1.0` (costo fisso per ordine)
+  - `FX_COST_PCT = 0.005` (0.5% di costo di cambio sul controvalore)
+  - `entry_costs = ORDER_COST + (initial_value * FX_COST_PCT)`
+  - `realized_costs_leg = ORDER_COST + entry_costs_share`
+- finche' questo non e' integrato, `realized_r_cum` e le viste app (`Portfolio`, `Balance`, `Mese`, `Anno`, `Consuntivo`) vanno lette come P&L lordo, non netto
+
 ## Regole Partial
 
 `PARTIAL_1`:
@@ -210,6 +224,7 @@ ETF context:
 
 - deriva dal delta tra `trade_state_BD-1` e `trade_state_BD`
 - registra BUY, SELL partial e SELL close
+- nella colonna `note` uno stop scattato con stop gia' a break-even (dopo `PARTIAL_1`) viene marcato `STOP_LOSS_BE` invece di `STOP_LOSS`; il `close_reason` nel `trade_state` resta `STOP_LOSS`
 
 `portfolio_state_daily.csv`:
 

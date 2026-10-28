@@ -1,6 +1,6 @@
 # Prompt Standard Per Nuova Chat Codex
 
-Ultimo aggiornamento: 2026-06-26
+Ultimo aggiornamento: 2026-07-15
 
 Usa questo prompt quando inizi una nuova chat Codex nel workspace:
 
@@ -93,6 +93,8 @@ App:
   - `Mese`, `Anno`, `Consuntivo` lavorano su soli trade chiusi attribuiti per `BD`
   - `Balance` mostra portfolio balance in `R`
   - `Entry Context` lavora su soli trade chiusi e classifica il contesto su `screen_date`
+  - nel tab `Portfolio`, `Ultimi 5 trade conclusi` evidenzia in rosso solo i trade con realized_r_total negativo, non tutti gli stop loss
+  - nel tab `Portfolio`, la sezione `Andamento ultima BD` mostra delta MTM R giorno (assoluto e %), realized/unrealized giorno, vol giorno con z-score vs EWMA21 del Flat-Out Signal, chiusure vs BD-1 divise profit/BE/loss (total R posizione, banda BE ±0.2 R), ingressi/partial/full exit e best/worst mover
 
 Terminologia obbligatoria:
 - SD = screen date
@@ -119,12 +121,18 @@ Regole chiave:
 - la quantity viene calcolata nello step 3, non nello step 2
 - se la quantity calcolata e' inferiore a 3, si applica la regola minima di 3 azioni
 - portfolio_actions_daily deve derivare dal delta tra trade_state_BD-1 e trade_state_BD
+- nella colonna note di portfolio_actions_daily uno stop scattato a break-even (dopo PARTIAL_1) e' marcato STOP_LOSS_BE; il close_reason nel trade_state resta STOP_LOSS
 - SKIPPED significa solo setup selezionato dal second screen ma non attivato dalla policy di ingresso E21 buffer
 - lo stop loss porta a CLOSED con close_reason = STOP_LOSS
 - dopo PARTIAL_1 lo stop viene portato a break-even
 - PARTIAL_1 viene venduto se High >= target_partial_price; prezzo di vendita = target_partial_price
 - PARTIAL_2 puo' avvenire dopo PARTIAL_1 quando Close < EMA21; prezzo di vendita = close
 - dopo l'acquisto il P&L in R e' cash P&L / risk_amount, non una misura ex ante basata direttamente su r_multiplier_final
+
+TODO noto (non ancora implementato):
+- realized_r/unrealized_r/realized_r_cum in 3_build_portfolio_day.py sono P&L lordo: mancano commissioni di transazione e costo di cambio valuta USD/EUR
+- riferimento corretto per la formula costi: modulo legacy core/analysis/trade_lifecycle.py (ORDER_COST = 1.0, FX_COST_PCT = 0.005), non collegato alla pipeline live attuale ma con la formula giusta da riusare
+- dettaglio in manuale/PORTFOLIO_LIVE_PLAN.md, sezione "TODO - Costi Di Transazione E Cambio Valuta"
 
 File nuovi gia creati:
 - 1_run_day.py
