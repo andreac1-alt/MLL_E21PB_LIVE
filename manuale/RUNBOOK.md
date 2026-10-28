@@ -202,6 +202,8 @@ La loss stimata e' approssimativamente `R_base x r_multiplier_final`.
 
 Push manuale disponibile dal tab **Second Screen** dell'app tramite il pulsante "Push Telegram".
 
+I messaggi di stato del portfolio (`/status` e storico portfolio, da `core/trade_console/live_portfolio_service.py`) mostrano solo valori netti costi: equity, realized, Day R (variazione dell'equity netta), drawdown, piu' i costi cumulati.
+
 ## Flat-Out Signal
 
 Segnale di stress sul portfolio live. Calcolato in `core/risk/flat_out_signal.py`.

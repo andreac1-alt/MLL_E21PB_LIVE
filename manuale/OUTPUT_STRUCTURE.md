@@ -34,7 +34,7 @@
 - `screening_day` = selezione candidati sulla `SD`
 - `trade_state` = stato finale dei trade alla chiusura della `BD`
 - `etf_context` = segnale ETF context materializzato sulla `SD`
-- `portfolio_live` = stato continuo del libro con sizing e aggregazioni
+- `portfolio_live` = stato continuo del libro con sizing e aggregazioni; i tre CSV (`portfolio_positions_daily`, `portfolio_actions_daily`, `portfolio_state_daily`) contengono colonne lorde e, affiancate, colonne costi/nette (dettaglio in `PORTFOLIO_LIVE_PLAN.md`, sezione "Costi Di Transazione E Cambio Valuta")
 
 ## ETF Context
 

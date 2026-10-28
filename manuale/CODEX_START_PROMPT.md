@@ -92,6 +92,7 @@ App:
 - Reporting app:
   - `Mese`, `Anno`, `Consuntivo` lavorano su soli trade chiusi attribuiti per `BD`
   - `Balance` mostra portfolio balance in `R`
+  - app e Telegram espongono solo valori netti costi; il lordo resta nei CSV ma non va mostrato; i costi compaiono aggregati (Portfolio, Mese, Anno, Consuntivo, Balance) e come colonne Costi R / Costi $ sui trade
   - `Entry Context` lavora su soli trade chiusi e classifica il contesto su `screen_date`
   - nel tab `Portfolio`, `Ultimi 5 trade conclusi` evidenzia in rosso solo i trade con realized_r_total negativo, non tutti gli stop loss
   - nel tab `Portfolio`, la sezione `Andamento ultima BD` mostra delta MTM R giorno (assoluto e %), realized/unrealized giorno, vol giorno con z-score vs EWMA21 del Flat-Out Signal, chiusure vs BD-1 divise profit/BE/loss (total R posizione, banda BE ±0.2 R), ingressi/partial/full exit e best/worst mover
@@ -132,6 +133,7 @@ Regole chiave:
 Costi di transazione:
 - le colonne R lorde restano invariate (alimentano Flat-Out, overlay e momentum); i costi stanno in colonne affiancate *_net, costs_r, cost_r
 - parametri broker in config/broker_costs.py (profili con valid_from, attuale saxo_2026: 1 USD/ordine + 0.25% cambio in acquisto e vendita), calcolo in core/portfolio/costs.py
+- drawdown_mtm_r e drawdown_mtm_r_net = drawdown corrente dal picco storico (core/portfolio/drawdown.py); max drawdown = minimo della colonna
 - step 3 ricalcola i costi a ogni BD; scripts/recompute_costs.py --write riallinea lo storico dopo una modifica della config
 - dettaglio in manuale/PORTFOLIO_LIVE_PLAN.md, sezione "Costi Di Transazione E Cambio Valuta"
 
@@ -148,6 +150,10 @@ File nuovi gia creati:
 - core/trade_console/telegram_notifier.py
 - core/trade_console/live_portfolio_service.py
 - telegram_bot_live.py
+- config/broker_costs.py
+- core/portfolio/costs.py
+- core/portfolio/drawdown.py
+- scripts/recompute_costs.py
 
 Output di test gia prodotti:
 - output/trade_state/2026/01/20260105/trade_state_20260105.csv

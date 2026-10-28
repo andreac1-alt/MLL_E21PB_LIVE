@@ -235,6 +235,7 @@ ETF context:
 `portfolio_state_daily.csv`:
 
 - aggrega equity, realized, unrealized, drawdown e posizioni aperte
+- `drawdown_mtm_r` (lordo) e `drawdown_mtm_r_net` (netto) sono il drawdown corrente dal picco storico dell'equity, con picco iniziale 0 (`core/portfolio/drawdown.py`); il max drawdown del periodo e' il minimo della colonna. Lo step 3 li ricalcola su tutto lo storico a ogni BD (fino al 2026-10-28 la colonna lorda usava solo l'equity del giorno prima e sottostimava il drawdown)
 - include anche `vol_delta_10d` e `overlay_status`, calcolati e persistiti da `3_build_portfolio_day.py` ad ogni BD
 
 ## Forced-Flat Overlay

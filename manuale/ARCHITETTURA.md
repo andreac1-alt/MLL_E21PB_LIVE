@@ -145,11 +145,12 @@ Responsabilita' principali:
 - `Overview`: stato generale del workspace live
 - `Market`: semaforo, `Blue On`, breadth e contesto mercato sulla `SD`
 - `First Screen` e `Second Screen`: lettura degli artifact `output/screening_day/`
-- `Portfolio`: stato live del portfolio e posizioni aperte, con la sezione `Andamento ultima BD`: delta MTM R giornaliero (assoluto e %), realized/unrealized del giorno, vol giorno con z-score vs EWMA21, chiusure vs BD-1 divise profit/BE/loss, conteggi ingressi/exit e best/worst mover
+- l'app espone solo valori netti costi (equity, realized, drawdown, R dei trade); le colonne lorde restano nei CSV ma non vengono mostrate
+- `Portfolio`: stato live del portfolio e posizioni aperte, con costi aggregati (cumulati, anno, ultima BD, costo medio per ordine) e colonne Costi R / Costi $ sulle posizioni, e la sezione `Andamento ultima BD`: delta MTM R giornaliero (assoluto e %), realized/unrealized del giorno, vol giorno con z-score vs EWMA21, chiusure vs BD-1 divise profit/BE/loss, conteggi ingressi/exit e best/worst mover
 - `Operazioni`: una riga per ogni action di `portfolio_actions_daily.csv`, in ordine cronologico inverso
 - `Trade Console`: console ticker-level per verifica baseline, mercato, moltiplicatori, ETF filter ed entry
-- `Mese`, `Anno`, `Consuntivo`: reporting su soli trade chiusi, attribuiti per `BD`
-- `Balance`: vista portfolio balance in `R`
+- `Mese`, `Anno`, `Consuntivo`: reporting su soli trade chiusi, attribuiti per `BD`, con Realized R netto, costi del periodo e colonne Costi R / Costi $ per trade
+- `Balance`: vista portfolio balance in `R` netti, con costi cumulati
 - `Entry Context`: analisi dei soli trade chiusi con classificazione causale su `screen_date`
 
 La `Trade Console` deve restare allineata alla pipeline live:
