@@ -36,7 +36,7 @@ Stato documentato al 2026-10-28:
 - costi di transazione nel portfolio live: parametri broker in `config/broker_costs.py` (profili con `valid_from`, attuale `saxo_2026` da statement BG Saxo), calcolo in `core/portfolio/costs.py`, colonne nette affiancate a quelle lorde
 - le colonne lorde restano nei CSV perche' pilotano Flat-Out Signal, Forced-Flat Overlay e momentum signal; app e Telegram espongono solo il netto, con i costi aggregati e per trade
 - `drawdown_mtm_r` e `drawdown_mtm_r_net` sono il drawdown corrente dal picco storico di equity; il max drawdown e' il minimo della colonna
-- primo ciclo reale del Forced-Flat Overlay: trigger 2026-09-01, forced flat 2026-09-02 (57 posizioni su 23 ticker), re-entry 2026-10-05 su 11 ticker, finestra chiusa il 2026-10-29
+- cicli del Forced-Flat Overlay nel 2026: (1) forced flat 2026-06-08 (50 posizioni su 30 ticker), re-entry 2026-07-09 su 6 ticker, inactive dal 2026-08-06; (2) forced flat 2026-09-02 (57 posizioni su 23 ticker), re-entry 2026-10-05 su 11 ticker, inactive dal 2026-10-30
 
 Regola pratica:
 
