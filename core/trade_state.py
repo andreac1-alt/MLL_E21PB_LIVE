@@ -229,6 +229,20 @@ def resolve_system_stop_loss(history: pd.DataFrame, screen_date: pd.Timestamp) -
     return max(swing_low, ema21_minus_atr) * (1 - SYSTEM_STOP_BUFFER_PCT)
 
 
+def entry_below_stop_reason(entry_price: float, initial_stop: float) -> str:
+    """Motivo di skip se il prezzo di ingresso e' gia' pari o sotto lo stop di sistema, altrimenti ''.
+
+    Succede con un gap down in apertura sotto lo stop calcolato sulla SD: il trade
+    nascerebbe gia' stoppato e con rischio per azione non positivo.
+    """
+    if float(entry_price) <= float(initial_stop):
+        return (
+            f"Prezzo di ingresso {float(entry_price):.2f} gia' pari o sotto "
+            f"lo stop di sistema {float(initial_stop):.2f}"
+        )
+    return ""
+
+
 def update_live_trade_row(row: pd.Series, buy_date: pd.Timestamp) -> dict[str, object]:
     result = row.to_dict()
     ticker = str(result["ticker"]).upper()
@@ -311,6 +325,10 @@ def build_reentry_trade_row(ticker: str, screen_date: pd.Timestamp, buy_date: pd
         return base
 
     initial_stop = resolve_system_stop_loss(history, normalized_sd)
+    below_stop = entry_below_stop_reason(decision.entry_price, initial_stop)
+    if below_stop:
+        base["skip_reason"] = below_stop
+        return base
     base.update(
         {
             "trade_status": "OPEN",
@@ -364,6 +382,10 @@ def build_new_trade_row(
     if stop_loss_mode != "system":
         raise ValueError("Per il trade_state live iniziale e supportato solo stop_loss_mode=system.")
     initial_stop = resolve_system_stop_loss(history, screen_date)
+    below_stop = entry_below_stop_reason(decision.entry_price, initial_stop)
+    if below_stop:
+        base["skip_reason"] = below_stop
+        return base
     base.update(
         {
             "trade_status": "OPEN",

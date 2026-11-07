@@ -124,6 +124,7 @@ Regole chiave:
 - portfolio_actions_daily deve derivare dal delta tra trade_state_BD-1 e trade_state_BD
 - nella colonna note di portfolio_actions_daily uno stop scattato a break-even (dopo PARTIAL_1) e' marcato STOP_LOSS_BE; il close_reason nel trade_state resta STOP_LOSS
 - SKIPPED significa solo setup selezionato dal second screen ma non attivato dalla policy di ingresso E21 buffer
+- dal 2026-11-07 e' SKIPPED anche il trade il cui prezzo di ingresso e' gia' pari o sotto lo stop di sistema calcolato sulla SD (gap down in apertura sotto lo stop), con skip_reason esplicito; vale anche per la re-entry (core/trade_state.py, entry_below_stop_reason)
 - lo stop loss porta a CLOSED con close_reason = STOP_LOSS
 - dopo PARTIAL_1 lo stop viene portato a break-even
 - PARTIAL_1 viene venduto se High >= target_partial_price; prezzo di vendita = target_partial_price

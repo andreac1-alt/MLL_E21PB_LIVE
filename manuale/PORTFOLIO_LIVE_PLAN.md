@@ -164,6 +164,10 @@ Regole:
 - `scripts/recompute_costs.py` (dry-run di default, `--write` per salvare) ricava il `price` delle azioni scritte prima dei costi e riallinea lo storico; va rilanciato dopo una correzione a posteriori della config
 - l'app (e Telegram) espone solo valori netti; il lordo resta nei CSV ma non viene mostrato. I costi sono visibili aggregati (tab Portfolio: cumulati, anno, ultima BD, medio per ordine; Mese/Anno/Consuntivo: costi del periodo) e per trade (colonne Costi R e Costi $)
 
+## Regola Ingresso Sotto Lo Stop
+
+Se il prezzo di ingresso della BD (open o reclaim) e' gia' pari o sotto lo stop di sistema calcolato sulla SD, il trade non viene aperto: lo step 2 lo registra `SKIPPED` con `skip_reason` esplicito. Prima di questa regola (fino al 2026-11-06) un caso del genere nasceva con rischio per azione non positivo, il sizing dava 0 azioni e il trade si chiudeva subito a `STOP_LOSS` (unico caso 2026: NTAP, BD 2026-10-30).
+
 ## Regole Partial
 
 `PARTIAL_1`:

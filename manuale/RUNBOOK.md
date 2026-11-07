@@ -164,7 +164,7 @@ Stati supportati da `trade_state`:
 - `PARTIAL_2`
 - `CLOSED`
 
-`SKIPPED` indica solo un setup selezionato che non ha validato la policy di ingresso.
+`SKIPPED` indica solo un setup selezionato che non ha validato la policy di ingresso. Rientra in questo caso anche il trade il cui prezzo di ingresso e' gia' pari o sotto lo stop di sistema (gap down in apertura sotto lo stop calcolato sulla SD): resta `SKIPPED` con `skip_reason` che riporta entry e stop. Il controllo vale dal 2026-11-07; il caso storico NTAP del 2026-10-30 era entrato con 0 azioni e chiuso a `STOP_LOSS` lo stesso giorno, senza effetti su P&L e costi.
 
 ## Nota Operativa
 
