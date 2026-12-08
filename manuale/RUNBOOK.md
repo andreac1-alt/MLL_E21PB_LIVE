@@ -180,6 +180,26 @@ Nota app:
 - nella tab `Portfolio`, la sezione `Ultimi 5 trade conclusi` evidenzia in rosso solo i trade con `realized_r_total` negativo, non piu' tutti gli stop loss: uno stop a break-even dopo `PARTIAL_1` non viene colorato
 - nella tab `Portfolio`, la sezione `Andamento ultima BD` mostra: delta MTM R giornaliero assoluto e in %, realized e unrealized del giorno, vol giorno (variazione unrealized R per posizione, in valore assoluto) con z-score vs la EWMA std span 21 del Flat-Out Signal, chiusure vs BD-1 divise profit/BE/loss (classificate sul total R della posizione, banda BE ±0.2 R), conteggi nuovi ingressi/partial/full exit e best/worst mover del giorno; il vol giorno viene mostrato anche quando il portfolio e' sotto le 10 posizioni che la EWMA del segnale esclude
 
+## Push Su GitHub Dal Mac Mini
+
+Il remote `origin` e' HTTPS (`https://github.com/andreac1-alt/MLL_E21PB_LIVE.git`) e git usa il credential helper `osxkeychain`. Dal 2026-12-08 il token GitHub (lo stesso di `gh auth token` sull'Air, account `andreac1-alt`) e' salvato nel Portachiavi di login del mini. Vale per tutti i repository dell'account, quindi anche per `market_data`.
+
+Il Portachiavi e' sbloccato solo per la sessione grafica del mini: dalle sessioni SSH (VS Code Remote, `ssh mini`, Claude Code) git non riesce a leggere il token (`failed to get: -25308`) e il push fallisce. Prima di pushare da una sessione SSH:
+
+```bash
+security unlock-keychain ~/Library/Keychains/login.keychain-db   # chiede la password del Mac
+git push origin main
+```
+
+Lo sblocco vale finche' il Portachiavi non si richiude (inattivita' o riavvio): se il push torna a fallire con `-25308`, rilanciare `security unlock-keychain`.
+
+Note:
+
+- dal terminale integrato di VS Code, se git chiede le credenziali va in errore sul socket `vscode-git-*.sock` (`GIT_ASKPASS` di VS Code): con il Portachiavi sbloccato non serve, altrimenti togliere le variabili con `env -u GIT_ASKPASS -u SSH_ASKPASS -u VSCODE_GIT_ASKPASS_NODE -u VSCODE_GIT_ASKPASS_MAIN -u VSCODE_GIT_IPC_HANDLE git push origin main`
+- dal Terminale del mini in Condivisione Schermo il push funziona senza sblocco
+- se il token cambia (nuovo `gh auth login` sull'Air): da Condivisione Schermo, Terminale del mini, un `git push` con utente `andreac1-alt` e il nuovo token come password lo riscrive nel Portachiavi
+- sul mini non ci sono chiavi SSH ne' `gh`: non usare remote `git@github.com:`
+
 ## Costi Di Transazione
 
 - i costi del broker sono in `config/broker_costs.py`; se cambi broker o tariffe aggiungi un profilo con un nuovo `valid_from`, non modificare quello vecchio
