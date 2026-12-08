@@ -119,7 +119,9 @@ Il workspace deve evolvere come sistema operativo di supporto al trading reale:
 
 L'app locale `app.py` e' una shell Streamlit operativa.
 
-Comando standard:
+Sul Mac mini gira come LaunchAgent sempre attivo (`com.mll1live.streamlit`, sorgente in `scripts/com.mll1live.streamlit.plist`) su `http://100.108.41.3:8503`; gestione in `RUNBOOK.md`, sezione `App Operativa`.
+
+Avvio manuale su un'altra macchina:
 
 `cd "/Users/andreacecchini/SISTEMI DI TRADING/MLL1_E21PB_LIVE" && venv/bin/streamlit run app.py --server.port 8503`
 

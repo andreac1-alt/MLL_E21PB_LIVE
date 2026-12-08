@@ -22,7 +22,7 @@ Comandi operativi principali:
 - run live da `SD`: `venv/bin/python scripts/run_live_sd.py`
 - run solo `BD`: `venv/bin/python scripts/run_live_bd.py`
 - ricalcolo costi su tutto lo storico (dopo una modifica di `config/broker_costs.py`): `venv/bin/python scripts/recompute_costs.py` (dry-run) e poi `--write`
-- app locale: `cd "/Users/andreacecchini/SISTEMI DI TRADING/MLL1_E21PB_LIVE" && venv/bin/streamlit run app.py --server.port 8503`
+- app: sul Mac mini gira come LaunchAgent sempre attivo (`com.mll1live.streamlit`) su `http://100.108.41.3:8503`, riavvio dopo modifiche con `launchctl kickstart -k gui/$(id -u)/com.mll1live.streamlit` (dettagli in `RUNBOOK.md`); avvio manuale su un'altra macchina: `cd "/Users/andreacecchini/SISTEMI DI TRADING/MLL1_E21PB_LIVE" && venv/bin/streamlit run app.py --server.port 8503`
 
 Stato documentato al 2026-06-06:
 

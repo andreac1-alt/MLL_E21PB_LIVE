@@ -64,7 +64,10 @@ Pipeline canonica nuova:
      venv/bin/python 3_build_portfolio_day.py --buy-date YYYY-MM-DD
 
 App:
-- comando da fuori workspace:
+- sul Mac mini gira come LaunchAgent sempre attivo (com.mll1live.streamlit) su http://100.108.41.3:8503;
+  dopo modifiche al codice dell'app: launchctl kickstart -k gui/$(id -u)/com.mll1live.streamlit
+  (non rilanciarla a mano con nohup: porta gia' occupata; dettagli in RUNBOOK.md, sezione App Operativa)
+- avvio manuale su un'altra macchina:
   cd "/Users/andreacecchini/SISTEMI DI TRADING/MLL1_E21PB_LIVE" && venv/bin/streamlit run app.py --server.port 8503
 - tabs principali:
   - Azioni Oggi

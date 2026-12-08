@@ -119,7 +119,40 @@ Variante live corrente:
 
 ## App Operativa
 
-Comando da fuori workspace:
+Sul Mac mini (server, unica copia di lavoro) l'app e' un servizio: **dal
+2026-12-08 gira come LaunchAgent** (`com.mll1live.streamlit`), in ascolto solo
+sull'IP Tailscale del mini, e si apre dagli altri dispositivi con
+`http://100.108.41.3:8503`. Prima era lanciata a mano via `ssh mini` con
+`nohup` e andava rilanciata dopo ogni riavvio.
+
+- `~/Library/LaunchAgents/com.mll1live.streamlit.plist` — copia sorgente in
+  `scripts/com.mll1live.streamlit.plist`. Lancia
+  `venv/bin/streamlit run app.py --server.port 8503 --server.address 100.108.41.3
+  --server.headless true --browser.gatherUsageStats false`.
+- `RunAtLoad` + `KeepAlive`: parte al login e, se il processo muore, `launchd`
+  lo rilancia (`ThrottleInterval` 30 s), anche quando all'avvio Tailscale non ha
+  ancora l'IP.
+- Log (stdout + stderr, in append): `logs/streamlit_app.log`.
+- Dopo un riavvio del mini parte solo dopo il login: con FileVault attivo serve
+  lo sblocco a mano alla tastiera del mini (lo sblocco fa anche il login).
+- L'app `market_data` (porta 8502) gira con lo stesso schema
+  (`com.marketdata.streamlit`, vedi il RUNBOOK di `market_data`).
+
+```bash
+# Stato (PID e ultimo exit code)
+launchctl list | grep com.mll1live.streamlit
+curl -s -o /dev/null -w "%{http_code}\n" http://100.108.41.3:8503/_stcore/health   # 200
+
+# Riavvio dopo una modifica a app.py o ai moduli che usa
+launchctl kickstart -k gui/$(id -u)/com.mll1live.streamlit
+
+# Stop (senza bootout launchd la rilancia) e riattivazione
+launchctl bootout gui/$(id -u)/com.mll1live.streamlit
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.mll1live.streamlit.plist
+```
+
+Non lanciarla piu' a mano con `nohup` sul mini: la porta 8503 risulta gia'
+occupata. Avvio manuale su un'altra macchina:
 
 `cd "/Users/andreacecchini/SISTEMI DI TRADING/MLL1_E21PB_LIVE" && venv/bin/streamlit run app.py --server.port 8503`
 
