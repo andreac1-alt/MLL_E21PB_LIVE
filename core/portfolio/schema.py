@@ -68,6 +68,8 @@ PORTFOLIO_STATE_DAILY_COLUMNS = [
     "full_exit_count",
     "semaphore_color",
     "blue_on",
+    "blue_on_weak_count",
+    "semaphore_sd",
     "has_carry_positions",
     "open_tickers",
     "vol_delta_10d",

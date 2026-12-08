@@ -241,6 +241,7 @@ ETF context:
 - aggrega equity, realized, unrealized, drawdown e posizioni aperte
 - `drawdown_mtm_r` (lordo) e `drawdown_mtm_r_net` (netto) sono il drawdown corrente dal picco storico dell'equity, con picco iniziale 0 (`core/portfolio/drawdown.py`); il max drawdown del periodo e' il minimo della colonna. Lo step 3 li ricalcola su tutto lo storico a ogni BD (fino al 2026-10-28 la colonna lorda usava solo l'equity del giorno prima e sottostimava il drawdown)
 - include anche `vol_delta_10d` e `overlay_status`, calcolati e persistiti da `3_build_portfolio_day.py` ad ogni BD
+- semaforo di mercato della riga: `semaphore_color`, `blue_on`, `blue_on_weak_count` e `semaphore_sd` si riferiscono alla `SD` concatenata alla `BD` (seduta NYSE precedente, indicata in `semaphore_sd`), cioe' al semaforo che ha governato gli ingressi del giorno, come nello step 2. Sono calcolati con le stesse funzioni dello screening (`core/market/semaforo.py`) e quindi valorizzati anche nei giorni senza candidati. Fino al 2026-12-07 lo step 3 scriveva valori fissi (`""`/`False`); lo storico e' stato compilato con `scripts/backfill_state_semaphore.py` (dry-run, poi `--write`), che tocca solo queste quattro colonne
 
 ## Forced-Flat Overlay
 

@@ -16,6 +16,7 @@ from core.portfolio.ids import build_portfolio_id, build_position_id
 from core.portfolio.etf_context import ensure_etf_context_for_sd
 from core.portfolio.paths import get_portfolio_full_dir, get_portfolio_yearly_dir
 from core.portfolio.momentum_signal import load_momentum_signal, save_momentum_signal
+from core.market.semaforo import compute_blue_on_for_date, compute_market_street_light_for_date
 from core.risk.flat_out_signal import compute_flat_out_signal
 from core.risk.forced_flat_overlay import load_state as load_overlay_state
 from core.portfolio.schema import (
@@ -835,6 +836,24 @@ def save_trade_sizing_for_bd(sizing_df: pd.DataFrame, buy_date: pd.Timestamp) ->
     return path
 
 
+def load_market_context_for_bd(buy_date: pd.Timestamp) -> dict[str, object]:
+    """Semaforo di mercato della SD concatenata alla BD (seduta NYSE precedente).
+
+    E' il semaforo che ha governato gli ingressi della BD (stessa logica dello step 2),
+    calcolato con le stesse funzioni dello screening, quindi disponibile anche nei
+    giorni senza candidati al second screen.
+    """
+    screen_date = previous_market_session(buy_date)
+    semaforo = compute_market_street_light_for_date(screen_date)
+    blue_on, blue_on_weak_count = compute_blue_on_for_date(screen_date)
+    return {
+        "semaphore_color": str(semaforo.market_street_light).strip().upper(),
+        "blue_on": bool(blue_on),
+        "blue_on_weak_count": int(blue_on_weak_count),
+        "semaphore_sd": pd.Timestamp(screen_date).strftime("%Y-%m-%d"),
+    }
+
+
 def build_state_for_bd(
     positions_bd: pd.DataFrame,
     actions_all: pd.DataFrame,
@@ -893,6 +912,7 @@ def build_state_for_bd(
     vol_delta_10d = signal_result.iloc[-1].get("vol_delta_10d")
 
     overlay_status = load_overlay_state(strategy_id, variant_id).get("status", "")
+    market_context = load_market_context_for_bd(buy_date)
 
     return pd.DataFrame(
         [
@@ -910,8 +930,10 @@ def build_state_for_bd(
                 "new_entries_count": int(positions_bd["opened_today"].astype(bool).sum()) if not positions_bd.empty else 0,
                 "partial_exit_count": partial_exit_count,
                 "full_exit_count": full_exit_count,
-                "semaphore_color": "",
-                "blue_on": False,
+                "semaphore_color": market_context["semaphore_color"],
+                "blue_on": market_context["blue_on"],
+                "blue_on_weak_count": market_context["blue_on_weak_count"],
+                "semaphore_sd": market_context["semaphore_sd"],
                 "has_carry_positions": False,
                 "open_tickers": open_tickers,
                 "vol_delta_10d": round(float(vol_delta_10d), 4) if pd.notna(vol_delta_10d) else "",
